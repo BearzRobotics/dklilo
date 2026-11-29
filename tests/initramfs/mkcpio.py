@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes a newc cpio archive without needing root (so device nodes work).
 
-usage: mkcpio.py out.cpio [--init FILE] [--file NAME=CONTENT]...
+usage: mkcpio.py out.cpio [--init FILE] [--file NAME=CONTENT]... [--blob NAME=SOURCE]
 Always includes /dev/console (char 5,1), /proc and /dev directories.
 """
 import sys, os, struct
@@ -30,6 +30,9 @@ def main():
         elif args[i] == "--file":
             n, c = args[i + 1].split("=", 1)
             buf += entry(n, 0o100644, c.encode() + b"\n"); i += 2
+        elif args[i] == "--blob":
+            n, source = args[i + 1].split("=", 1)
+            buf += entry(n, 0o100644, open(source, "rb").read()); i += 2
         else:
             sys.exit("bad arg " + args[i])
     buf += entry("TRAILER!!!", 0)

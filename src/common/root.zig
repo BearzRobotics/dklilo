@@ -4,6 +4,8 @@ pub const blockdev = @import("blockdev.zig");
 const fsread = @import("fsread");
 
 pub const devio = @import("devio.zig");
+pub const firmwareread = @import("firmwareread.zig");
+pub const secureboot = @import("secureboot.zig");
 pub const crc = fsread.crc;
 pub const config = @import("config.zig");
 pub const console = @import("console.zig");
@@ -23,6 +25,8 @@ pub const ext4 = fsread.ext4;
 test {
     _ = blockdev;
     _ = devio;
+    _ = firmwareread;
+    _ = secureboot;
     _ = config;
     _ = console;
     _ = menu;

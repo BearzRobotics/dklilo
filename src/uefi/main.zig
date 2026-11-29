@@ -3,6 +3,14 @@
 //! chosen Linux kernel as an EFI application (its EFI stub). The initramfs is
 //! handed over through a `LoadFile2` protocol on the well-known
 //! `LINUX_EFI_INITRD_MEDIA_GUID` device path, which kernels since 5.8 use.
+//!
+//! With Secure Boot on, the firmware checks every image's signature inside
+//! `LoadImage`. dklilo adds no way around a refusal, and restricts what can be
+//! typed at its menu (docs/secure-boot.md).
+//!
+//! Disk reads, `LoadImage` and `StartImage` are called directly, not through
+//! Zig's wrappers: those turn the firmware's status into a few error names,
+//! which loses what a report of a failure needs.
 
 const std = @import("std");
 const uefi = std.os.uefi;
@@ -138,6 +146,8 @@ fn say(comptime fmt: []const u8, args: anytype) void {
 const UefiDisk = struct {
     bio: *BlockIo,
     bounce: []align(4096) u8,
+    /// The disk's number in the volume set, for messages.
+    index: usize,
 
     const bounce_size = 256 * 1024;
 
@@ -154,18 +164,64 @@ const UefiDisk = struct {
         const self: *UefiDisk = @ptrCast(@alignCast(ctx));
         const media = self.bio.media;
         const align_req: usize = @max(media.io_align, 1);
-        if (@intFromPtr(buf.ptr) % align_req == 0) {
-            self.bio.readBlocks(media.media_id, lba, buf) catch return error.IoError;
-            return;
-        }
-        var done: usize = 0;
-        while (done < buf.len) {
-            const n = @min(buf.len - done, bounce_size);
-            self.bio.readBlocks(media.media_id, lba + done / media.block_size, self.bounce[0..n]) catch
-                return error.IoError;
-            @memcpy(buf[done..][0..n], self.bounce[0..n]);
-            done += n;
-        }
+        const bounce: ?[]u8 = if (@intFromPtr(buf.ptr) % align_req == 0) null else self.bounce;
+        try common.firmwareread.read(DiskSource{ .disk = self }, lba, media.block_size, buf, bounce);
+    }
+
+    /// One `ReadBlocks` call, for `firmwareread`.
+    fn firmwareRead(self: *UefiDisk, lba: u64, buf: []u8) Status {
+        return self.bio._read_blocks(self.bio, self.bio.media.media_id, lba, buf.len, buf.ptr);
+    }
+};
+
+const ReadFailure = struct { disk: usize, sector_size: u32, failure: common.firmwareread.Failure };
+
+/// The read attempts that have failed since dklilo started, and the last one.
+var failed_reads: u32 = 0;
+var last_failure: ?ReadFailure = null;
+
+fn sayReadFailure(r: ReadFailure) void {
+    const f = r.failure;
+    say("\r\ndisk {d}: reading {d} sectors of {d} bytes at LBA {d}: {s} (status 0x{x}), attempt {d} of {d}{s}\r\n", .{
+        r.disk,
+        f.blocks,
+        r.sector_size,
+        f.lba,
+        common.firmwareread.statusName(f.status),
+        @backingInt(f.status),
+        f.attempt,
+        common.firmwareread.max_attempts,
+        if (f.retrying) ", trying again" else ", giving up",
+    });
+}
+
+/// Before a kernel takes over the screen: the menu may have cleared the
+/// messages about failed reads, and a boot that works after a retry would
+/// otherwise hide them. Repeats the last one and leaves it up.
+fn showReadFailures(bs: *uefi.tables.BootServices) void {
+    const last = last_failure orelse return;
+    say("\r\nwarning: disk read attempts that failed since dklilo started: {d}. The last:", .{failed_reads});
+    sayReadFailure(last);
+    bs.stall(5_000_000) catch {};
+}
+
+/// How `firmwareread` reaches the firmware for one disk.
+const DiskSource = struct {
+    disk: *UefiDisk,
+
+    pub fn read(self: DiskSource, lba: u64, buf: []u8) Status {
+        return self.disk.firmwareRead(lba, buf);
+    }
+
+    pub fn failed(self: DiskSource, f: common.firmwareread.Failure) void {
+        const seen = ReadFailure{ .disk = self.disk.index, .sector_size = self.disk.bio.media.block_size, .failure = f };
+        failed_reads +|= 1;
+        last_failure = seen;
+        sayReadFailure(seen);
+    }
+
+    pub fn pause(_: DiskSource, microseconds: usize) void {
+        uefi.system_table.boot_services.?.stall(microseconds) catch {};
     }
 };
 
@@ -272,6 +328,89 @@ fn loadInitrd(_: *LoadFile2, _: ?*const anyopaque, boot_policy: bool, size: *usi
 var lf2 = LoadFile2{ .load_file = loadInitrd };
 var initrd_path = InitrdPath{};
 
+// ---- Secure Boot -----------------------------------------------------------
+
+/// Set once, at the start of `main`.
+var secure_boot = false;
+
+fn readSecureBoot() bool {
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("SecureBoot");
+    // One byte is expected; the room for more shows a value that isn't.
+    var buf: [8]u8 = undefined;
+    const got = uefi.system_table.runtime_services.getVariable(name, &uefi.tables.global_variable, &buf) catch
+        return common.secureboot.enforcing(.unreadable);
+    const value = got orelse return common.secureboot.enforcing(.absent);
+    return common.secureboot.enforcing(.{ .value = value[0] });
+}
+
+// ---- starting images -------------------------------------------------------
+
+/// Says why `call` failed on the image `what`, with the firmware's status, and
+/// when that is Secure Boot turning the image down, what to do about it.
+fn reportImageFailure(call: []const u8, what: []const u8, status: Status) void {
+    say("\r\n{s} failed for {s}: {s} (status 0x{x})\r\n", .{
+        call, what, common.firmwareread.statusName(status), @backingInt(status),
+    });
+    if (common.secureboot.isRefusal(secure_boot, status)) say(
+        "Secure Boot is on and the firmware refused this image. It is unsigned,\r\n" ++
+            "signed with a key the firmware doesn't trust, or forbidden by it (dbx).\r\n" ++
+            "Sign it with a key in the firmware's db, or add its key there.\r\n" ++
+            "dklilo will not start it any other way.\r\n",
+        .{},
+    );
+}
+
+/// The device path given with an image loaded from memory: a vendor media node
+/// of dklilo's own (7d3b6c1e-52a4-4f0b-9c8e-1a6f2b9d4e57). With Secure Boot
+/// on, OVMF refuses every buffer that comes with no path, however it is signed
+/// (`invalid_parameter`). The path must not look like a firmware volume, whose
+/// images edk2 trusts unchecked; this one is on no device, which edk2's
+/// `GetImageType` classes as unknown. tests/qemu/l13-secureboot.sh checks that
+/// unsigned images loaded this way are refused.
+const MemoryImagePath = extern struct {
+    node_type: u8 = 0x04, // media
+    node_subtype: u8 = 0x03, // vendor
+    node_len: [2]u8 = .{ 20, 0 },
+    vendor: [16]u8 = .{ 0x1e, 0x6c, 0x3b, 0x7d, 0xa4, 0x52, 0x0b, 0x4f, 0x9c, 0x8e, 0x1a, 0x6f, 0x2b, 0x9d, 0x4e, 0x57 },
+    end_type: u8 = 0x7F,
+    end_subtype: u8 = 0xFF,
+    end_len: [2]u8 = .{ 4, 0 },
+};
+
+const memory_image_path = MemoryImagePath{};
+
+/// `LoadImage`, from memory (`data`, with `memory_image_path`) or from `path`.
+/// Null if it failed, which has then been reported; no image is left loaded.
+fn loadImage(bs: *uefi.tables.BootServices, what: []const u8, path: ?*const DevicePath, data: ?[]const u8) ?uefi.Handle {
+    var handle: uefi.Handle = undefined;
+    const status = bs._loadImage(
+        false,
+        uefi.handle,
+        path,
+        if (data) |d| d.ptr else null,
+        if (data) |d| d.len else 0,
+        &handle,
+    );
+    if (status == .success) return handle;
+    if (common.secureboot.leavesImageLoaded(status)) _ = bs._unloadImage(handle);
+    reportImageFailure("LoadImage", what, status);
+    return null;
+}
+
+/// `StartImage`. Returns the status: the firmware's if the image wasn't
+/// started, else what the image returned. A failure is reported.
+fn startImage(bs: *uefi.tables.BootServices, what: []const u8, handle: uefi.Handle) Status {
+    var data_size: usize = 0;
+    var data: [*]u16 = undefined;
+    const status = bs._startImage(handle, &data_size, &data);
+    // An image may hand back a message in memory that is then ours to free.
+    if (status != .security_violation and status != .invalid_parameter and data_size > 0) {
+        bs.freePool(@ptrCast(@alignCast(data))) catch {};
+    }
+    if (status != .success) reportImageFailure("StartImage", what, status);
+    return status;
+}
+
 // ---- booting ---------------------------------------------------------------
 
 const BootError = error{ NotFound, ReadFailed, LoadFailed, StartFailed, OutOfMemory };
@@ -350,10 +489,7 @@ fn bootLinux(
     const units = common.console.utf16FromUtf8(opts, cmdline);
     opts[units] = 0;
 
-    const handle = bs.loadImage(false, uefi.handle, .{ .buffer = kernel }) catch |e| {
-        say("\r\nLoadImage failed: {s}", .{@errorName(e)});
-        return error.LoadFailed;
-    };
+    const handle = loadImage(bs, kernel_spec, @ptrCast(&memory_image_path), kernel) orelse return error.LoadFailed;
     // The firmware unloads an application that has run and returned; one that
     // was never started is ours to unload.
     var started = false;
@@ -375,12 +511,13 @@ fn bootLinux(
         bs.uninstallProtocolInterfaces(h, .{ &initrd_path, &lf2 }) catch {};
     };
 
+    showReadFailures(bs);
     say("\r\nStarting kernel...\r\n", .{});
     started = true;
-    _ = bs.startImage(handle) catch |e| {
-        say("\r\nStartImage failed: {s}", .{@errorName(e)});
-        return error.StartFailed;
-    };
+    const status = startImage(bs, kernel_spec, handle);
+    // These two mean that the image never ran.
+    if (status == .security_violation or status == .invalid_parameter) started = false;
+    if (status != .success) return error.StartFailed;
 }
 
 const SimpleFileSystem = uefi.protocol.SimpleFileSystem;
@@ -434,13 +571,10 @@ fn chainEfi(target: []const u8) void {
         defer allocator.free(@as([*]const u8, @ptrCast(full))[0..full_len]);
         say("\r\nStarting {s}...\r\n", .{path8});
         found_any = true;
-        const img = bs.loadImage(false, uefi.handle, .{ .device_path = full }) catch |e| {
-            say("\r\nLoadImage failed: {s}", .{@errorName(e)});
-            continue; // another volume may have one that works
-        };
-        _ = bs.startImage(img) catch |e| {
-            say("\r\nStartImage failed: {s}", .{@errorName(e)});
-        };
+        // Another volume may have one that works.
+        const img = loadImage(bs, path8, full, null) orelse continue;
+        const status = startImage(bs, path8, img);
+        if (status == .security_violation) _ = bs._unloadImage(img);
         return;
     };
     if (!found_any) say("\r\n{s} not found on any FAT volume.", .{path8});
@@ -466,6 +600,7 @@ pub fn main() void {
     protectDeviceTree(bs);
     bs.setWatchdogTimer(0, 0, null) catch {};
     const con = UefiConsole.console();
+    secure_boot = readSecureBoot();
 
     var set = common.volumes.Set.init(allocator);
     var boot_disk: ?usize = null;
@@ -490,7 +625,7 @@ pub fn main() void {
         if (!std.math.isPowerOfTwo(io_align) or io_align > 1 << 16) continue;
         const bounce = alignedBounce(bs, io_align) orelse continue;
         const disk = allocator.create(UefiDisk) catch continue;
-        disk.* = .{ .bio = bio, .bounce = bounce };
+        disk.* = .{ .bio = bio, .bounce = bounce, .index = set.disks };
         const idx = set.addDisk(disk.blockDev()) catch continue;
         if (self_path) |sp| if (bs.handleProtocol(DevicePath, h) catch null) |dp| {
             if (std.mem.startsWith(u8, sp, pathPrefix(dp))) {
@@ -508,18 +643,19 @@ pub fn main() void {
         const text = set.readFile(f.vol, f.path) catch |e| {
             say("cannot read {s}: {s}\r\n", .{ f.path, @errorName(e) });
             _ = con.getKey(3000);
-            return manual(&set, con);
+            return manual(&set, con, null);
         };
         var diag = common.config.Diagnostic{};
         var cfg = common.config.parse(allocator, text, &diag) catch |e| {
             say("dklilo.conf line {d}: {s}\r\n", .{ diag.line, @errorName(e) });
             _ = con.getKey(3000);
-            return manual(&set, con);
+            return manual(&set, con, null);
         };
         var failed = false; // from then on, only a key starts anything
         while (true) {
             var cmd: [common.menu.max_cmdline]u8 = undefined;
-            const result = common.menu.run(con, &cfg, &cmd, failed) orelse return manual(&set, con);
+            const result = common.menu.run(con, &cfg, &cmd, .{ .after_failure = failed, .secure_boot = secure_boot }) orelse
+                return manual(&set, con, &cfg);
             failed = true;
             const choice = switch (result) {
                 .boot => |choice| choice,
@@ -549,7 +685,7 @@ pub fn main() void {
         }
     }
     if (found == null) reportProbeErrors(&set, con);
-    manual(&set, con);
+    manual(&set, con, null);
 }
 
 /// With no configuration found, says which volumes couldn't be looked into.
@@ -562,8 +698,16 @@ fn reportProbeErrors(set: *common.volumes.Set, con: Console) void {
     if (any) _ = con.getKey(5000);
 }
 
-/// No usable configuration: let the user type a kernel path and command line.
-fn manual(set: *common.volumes.Set, con: Console) void {
+/// No menu to show: let the user type a kernel path and command line. `cfg` is
+/// the configuration, if one could be read and parsed. With Secure Boot on this
+/// takes its password; without one, dklilo returns to the firmware.
+fn manual(set: *common.volumes.Set, con: Console, cfg: ?*const common.config.Config) void {
+    if (!common.menu.unlockWithoutMenu(con, cfg, secure_boot)) {
+        say("\r\ndklilo: Secure Boot is on, so booting by hand needs the password of a\r\n" ++
+            "usable dklilo.conf. Press a key to return to the firmware.\r\n", .{});
+        _ = con.getKey(null);
+        return;
+    }
     var default: ?*common.volumes.Volume = null;
     for (set.vols.items) |*v| if (v.filesystem(allocator) != null) {
         default = v;

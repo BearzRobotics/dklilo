@@ -6,6 +6,9 @@
 //! password if one is configured and the entry is `restricted`), `m` boots a
 //! kernel by hand (needs the password if one is configured), any key stops the
 //! countdown.
+//!
+//! With Secure Boot on, `e` and `m` always need the password, and without a
+//! `password` line neither can be used at all.
 
 const std = @import("std");
 const config = @import("config.zig");
@@ -66,6 +69,9 @@ pub const Result = union(enum) {
 const max_password = 256;
 /// How long "Access denied" stays up before another try, in 100 ms steps.
 const denied_ticks = 15;
+/// How long the longer message about Secure Boot stays up, in the same steps.
+const locked_ticks = 30;
+pub const locked_message = "Secure Boot is on: this needs a password (none is set).";
 
 pub const EditResult = enum { accepted, cancelled };
 
@@ -125,10 +131,11 @@ fn listRows(con: Console, cfg: *const config.Config) usize {
     return @max(1, @min(cfg.entries.len, con.size().rows -| rows_around_list));
 }
 
-fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32) void {
+fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32, secure_boot: bool) void {
     con.clear();
     con.moveTo(0, 0);
     con.puts(title);
+    if (secure_boot) con.puts(" (Secure Boot)");
     // A long list scrolls just enough to keep the selection on screen.
     const rows = listRows(con, cfg);
     const first = if (sel < rows) 0 else sel - rows + 1;
@@ -161,13 +168,22 @@ fn seconds(tenths: u32) u32 {
     return tenths / 10 + @intFromBool(tenths % 10 != 0);
 }
 
+/// How things stand when the menu is shown.
+pub const State = struct {
+    /// A boot has failed or returned (see `run`).
+    after_failure: bool = false,
+    /// UEFI Secure Boot is on: nothing may be typed without the password.
+    secure_boot: bool = false,
+};
+
 /// Shows the menu and returns what to do, or null if there are no entries
 /// (the caller then offers a manual prompt).
 ///
-/// After a boot has failed, pass `after_failure`: the menu is then always
+/// After a boot has failed, set `after_failure`: the menu is then always
 /// shown and nothing boots until a key says so. Otherwise a configuration that
 /// boots at once would retry the same entry for ever.
-pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, after_failure: bool) ?Result {
+pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State) ?Result {
+    const after_failure = state.after_failure;
     if (cfg.entries.len == 0) return null;
     var sel = cfg.defaultIndex();
 
@@ -178,7 +194,7 @@ pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, after_failure
     var remaining: ?u32 = if (after_failure) null else cfg.timeout; // tenths of a second
     var full = true; // redraw everything, or just the countdown line
     while (true) {
-        if (full) draw(con, cfg, sel, remaining);
+        if (full) draw(con, cfg, sel, remaining, state.secure_boot);
         const key = con.getKey(if (remaining != null) 100 else null);
         switch (key) {
             .timeout => {
@@ -200,9 +216,13 @@ pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, after_failure
             .down => sel = (sel + 1) % cfg.entries.len,
             .enter => return boot(cfg, sel, cmd_buf),
             .char => |c| if (c == 'e' and cfg.entries[sel].kind == .linux) {
-                if (edit(con, cfg, sel, cmd_buf)) |line| return .{ .boot = .{ .index = sel, .cmdline = line } };
+                const guarded = state.secure_boot or (cfg.password != null and cfg.entries[sel].restricted);
+                if (!guarded or unlock(con, cfg)) {
+                    if (edit(con, cfg, sel, cmd_buf)) |line| return .{ .boot = .{ .index = sel, .cmdline = line } };
+                }
             } else if (c == 'm') {
-                if (cfg.password == null or askPassword(con, cfg, promptRow(con, cfg))) return .manual;
+                const guarded = state.secure_boot or cfg.password != null;
+                if (!guarded or unlock(con, cfg)) return .manual;
             },
             else => {},
         }
@@ -235,23 +255,46 @@ fn askPassword(con: Console, cfg: *const config.Config, row: u16) bool {
     }
     con.moveTo(row + 1, 0);
     con.puts("Access denied.");
-    var ticks: u32 = 0;
-    while (ticks < denied_ticks) {
-        // Keys pressed during the pause are read and thrown away.
-        if (con.getKey(100) == .timeout) ticks += 1;
-    }
+    pause(con, denied_ticks);
     return false;
 }
 
-/// Edits the entry's command line. Returns the final line, or null if the
-/// user cancelled (or failed the password) and wants the menu back.
+/// Leaves a message up for `ticks` steps of 100 ms. Keys pressed meanwhile are
+/// read and thrown away.
+fn pause(con: Console, ticks: u32) void {
+    var n: u32 = 0;
+    while (n < ticks) {
+        if (con.getKey(100) == .timeout) n += 1;
+    }
+}
+
+/// For something that needs the password: asks for it, or if none is
+/// configured (which only Secure Boot makes a reason to be here), says so.
+fn unlock(con: Console, cfg: *const config.Config) bool {
+    const row = promptRow(con, cfg);
+    if (cfg.password != null) return askPassword(con, cfg, row);
+    con.moveTo(row, 0);
+    con.puts(locked_message);
+    pause(con, locked_ticks);
+    return false;
+}
+
+/// Whether to offer booting by hand where there is no menu to ask from: with
+/// no usable configuration (`cfg` null), or one without entries. Without
+/// Secure Boot, always. With it, only after the configuration's password.
+pub fn unlockWithoutMenu(con: Console, cfg: ?*const config.Config, secure_boot: bool) bool {
+    if (!secure_boot) return true;
+    const c = cfg orelse return false;
+    if (c.password == null) return false;
+    con.clear();
+    return askPassword(con, c, 0);
+}
+
+/// Edits the entry's command line (any password has been given). Returns the
+/// final line, or null if the user cancelled and wants the menu back.
 fn edit(con: Console, cfg: *const config.Config, sel: usize, cmd_buf: []u8) ?[]const u8 {
     const entry = cfg.entries[sel];
     const row = promptRow(con, cfg);
-
-    if (cfg.password != null and entry.restricted) {
-        if (!askPassword(con, cfg, row)) return null;
-    }
 
     const initial = buildCmdline(entry, cmd_buf);
     var len = initial.len;
@@ -374,7 +417,7 @@ test "countdown boots the default after the timeout" {
     defer cfg.deinit();
     var f = FakeConsole{ .keys = &.{} };
     var buf: [256]u8 = undefined;
-    const c = run(f.con(), &cfg, &buf, false).?.boot;
+    const c = run(f.con(), &cfg, &buf, .{}).?.boot;
     try testing.expectEqual(@as(usize, 1), c.index);
     try testing.expectEqualStrings("single", c.cmdline);
     try testing.expectEqual(@as(usize, 30), f.timeouts_seen + 0); // 3 s at 100 ms ticks
@@ -385,7 +428,7 @@ test "any key stops the countdown; arrows choose; enter boots" {
     defer cfg.deinit();
     var f = FakeConsole{ .keys = &.{ .up, .up, .enter } };
     var buf: [256]u8 = undefined;
-    const c = run(f.con(), &cfg, &buf, false).?.boot;
+    const c = run(f.con(), &cfg, &buf, .{}).?.boot;
     try testing.expectEqual(@as(usize, 2), c.index); // b -> a -> wraps to w
     try testing.expectEqualStrings("", c.cmdline);
 }
@@ -395,7 +438,7 @@ test "timeout 0 boots immediately without drawing" {
     defer cfg.deinit();
     var f = FakeConsole{ .keys = &.{} };
     var buf: [256]u8 = undefined;
-    const c = run(f.con(), &cfg, &buf, false).?.boot;
+    const c = run(f.con(), &cfg, &buf, .{}).?.boot;
     try testing.expectEqualStrings("root=/dev/x", c.cmdline);
     try testing.expectEqual(@as(usize, 0), f.text_len);
 }
@@ -408,7 +451,7 @@ test "editing the command line" {
     const keys = [_]Key{ .up, .{ .char = 'e' }, .home, .delete, .delete, .{ .char = 'X' }, .end } ++ typed ++ [_]Key{.enter};
     var f = FakeConsole{ .keys = &keys };
     var buf: [256]u8 = undefined;
-    const c = run(f.con(), &cfg, &buf, false).?.boot;
+    const c = run(f.con(), &cfg, &buf, .{}).?.boot;
     try testing.expectEqual(@as(usize, 0), c.index);
     try testing.expectEqualStrings("Xot=PARTUUID=x ro quiet debug", c.cmdline);
 }
@@ -419,7 +462,7 @@ test "backspace, left/right and Esc going back to the menu" {
     const keys = [_]Key{ .{ .char = 'e' }, .backspace, .backspace, .left, .left, .right, .esc, .enter };
     var f = FakeConsole{ .keys = &keys };
     var buf: [256]u8 = undefined;
-    const c = run(f.con(), &cfg, &buf, false).?.boot;
+    const c = run(f.con(), &cfg, &buf, .{}).?.boot;
     // Esc discarded the edit; Enter then boots b with its unedited line.
     try testing.expectEqual(@as(usize, 1), c.index);
     try testing.expectEqualStrings("single", c.cmdline);
@@ -434,7 +477,7 @@ test "a salted password unlocks the editor" {
     const keys = [_]Key{.{ .char = 'e' }} ++ keysOf("open sesame") ++ [_]Key{.enter} ++ keysOf("!") ++ [_]Key{.enter};
     var f = FakeConsole{ .keys = &keys };
     var buf: [256]u8 = undefined;
-    try testing.expectEqualStrings("root=/dev/x!", run(f.con(), &cfg, &buf, false).?.boot.cmdline);
+    try testing.expectEqualStrings("root=/dev/x!", run(f.con(), &cfg, &buf, .{}).?.boot.cmdline);
 }
 
 test "restricted entries ask for the password" {
@@ -447,7 +490,7 @@ test "restricted entries ask for the password" {
     // Wrong password: back to the menu, then Enter boots with the stock line.
     const bad = [_]Key{.{ .char = 'e' }} ++ keysOf("nope") ++ [_]Key{.enter} ++ @as([denied_ticks]Key, @splat(.timeout)) ++ [_]Key{.enter};
     var f1 = FakeConsole{ .keys = &bad };
-    const c1 = run(f1.con(), &cfg, &buf, false).?.boot;
+    const c1 = run(f1.con(), &cfg, &buf, .{}).?.boot;
     try testing.expectEqualStrings("root=/dev/x", c1.cmdline);
     // The typed password is never echoed.
     try testing.expect(std.mem.indexOf(u8, f1.text[0..f1.text_len], "nope") == null);
@@ -455,7 +498,7 @@ test "restricted entries ask for the password" {
     // Right password: the editor opens.
     const good = [_]Key{.{ .char = 'e' }} ++ keysOf("password") ++ [_]Key{.enter} ++ keysOf("!") ++ [_]Key{.enter};
     var f2 = FakeConsole{ .keys = &good };
-    const c2 = run(f2.con(), &cfg, &buf, false).?.boot;
+    const c2 = run(f2.con(), &cfg, &buf, .{}).?.boot;
     try testing.expectEqualStrings("root=/dev/x!", c2.cmdline);
 }
 
@@ -471,7 +514,7 @@ test "no entries means the caller must prompt" {
     defer cfg.deinit();
     var f = FakeConsole{ .keys = &.{} };
     var buf: [8]u8 = undefined;
-    try testing.expect(run(f.con(), &cfg, &buf, false) == null);
+    try testing.expect(run(f.con(), &cfg, &buf, .{}) == null);
 }
 
 test "manual prompt returns what was typed" {
@@ -491,7 +534,7 @@ test "after a failed boot the menu always waits" {
         defer cfg.deinit();
         var buf: [256]u8 = undefined;
         var f = FakeConsole{ .keys = &.{.enter} };
-        _ = run(f.con(), &cfg, &buf, true).?.boot;
+        _ = run(f.con(), &cfg, &buf, .{ .after_failure = true }).?.boot;
         try testing.expect(std.mem.indexOf(u8, f.text[0..f.text_len], title) != null);
         try testing.expectEqual(@as(usize, 1), f.next); // a key was waited for,
         try testing.expectEqual(@as(usize, 0), f.timeouts_seen); // with no countdown
@@ -504,7 +547,7 @@ test "m boots by hand, behind the password if there is one" {
         var cfg = try config.parse(testing.allocator, sample, null);
         defer cfg.deinit();
         var f = FakeConsole{ .keys = &.{.{ .char = 'm' }} };
-        try testing.expect(run(f.con(), &cfg, &buf, false).? == .manual);
+        try testing.expect(run(f.con(), &cfg, &buf, .{}).? == .manual);
     }
     // The password guards it even when no entry is `restricted`.
     const pw_hash = "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"; // "password"
@@ -515,7 +558,7 @@ test "m boots by hand, behind the password if there is one" {
     const keys = [_]Key{ .{ .char = 'm' }, .{ .char = 'x' }, .enter, .{ .char = 'm' } } ++
         @as([denied_ticks]Key, @splat(.timeout)) ++ [_]Key{.{ .char = 'm' }} ++ keysOf("password") ++ [_]Key{.enter};
     var f = FakeConsole{ .keys = &keys };
-    try testing.expect(run(f.con(), &cfg, &buf, false).? == .manual);
+    try testing.expect(run(f.con(), &cfg, &buf, .{}).? == .manual);
     try testing.expectEqual(keys.len, f.next);
 }
 
@@ -530,7 +573,7 @@ test "a password longer than 64 characters works" {
     const keys = [_]Key{.{ .char = 'm' }} ++ keysOf(long) ++ [_]Key{.enter};
     var f = FakeConsole{ .keys = &keys };
     var buf: [256]u8 = undefined;
-    try testing.expect(run(f.con(), &cfg, &buf, false).? == .manual);
+    try testing.expect(run(f.con(), &cfg, &buf, .{}).? == .manual);
 }
 
 test "a long menu scrolls and stays on the screen" {
@@ -544,7 +587,7 @@ test "a long menu scrolls and stays on the screen" {
     // Up wraps to the last entry, which has to come into view; then open the
     // editor on it.
     var f = FakeConsole{ .keys = &.{ .up, .{ .char = 'e' }, .enter } };
-    const c = run(f.con(), &cfg, &buf, false).?.boot;
+    const c = run(f.con(), &cfg, &buf, .{}).?.boot;
     try testing.expectEqual(@as(usize, 39), c.index);
     try testing.expect(std.mem.indexOf(u8, f.text[0..f.text_len], "entry-39.") != null);
     try testing.expect(f.max_row < 25);
@@ -555,6 +598,68 @@ test "the longest possible timeout doesn't overflow" {
     defer cfg.deinit();
     var buf: [256]u8 = undefined;
     var f = FakeConsole{ .keys = &.{ .timeout, .enter } };
-    _ = run(f.con(), &cfg, &buf, false).?.boot;
+    _ = run(f.con(), &cfg, &buf, .{}).?.boot;
     try testing.expect(std.mem.indexOf(u8, f.text[0..f.text_len], "429496730 s") != null);
+}
+
+const password_sha = "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"; // "password"
+
+test "with Secure Boot and no password, nothing can be typed" {
+    var cfg = try config.parse(testing.allocator, sample, null);
+    defer cfg.deinit();
+    var buf: [256]u8 = undefined;
+    // 'e' and 'm' are refused, each with a message that typing can't cut
+    // short; Enter still boots the entry as written.
+    const waited: [locked_ticks]Key = @splat(.timeout);
+    const keys = [_]Key{ .{ .char = 'e' }, .enter } ++ waited ++ [_]Key{.{ .char = 'm' }} ++ waited ++ [_]Key{.enter};
+    var f = FakeConsole{ .keys = &keys };
+    const c = run(f.con(), &cfg, &buf, .{ .secure_boot = true }).?.boot;
+    try testing.expectEqualStrings("single", c.cmdline);
+    try testing.expectEqual(keys.len, f.next);
+    const shown = f.text[0..f.text_len];
+    try testing.expect(std.mem.indexOf(u8, shown, locked_message) != null);
+    try testing.expect(std.mem.indexOf(u8, shown, "Command line") == null);
+    try testing.expect(std.mem.indexOf(u8, shown, "(Secure Boot)") != null);
+}
+
+test "with Secure Boot, the password guards editing even an unrestricted entry" {
+    var cfg = try config.parse(testing.allocator, "password = " ++ password_sha ++ "\nimage = /k\nroot = /dev/x\n", null);
+    defer cfg.deinit();
+    var buf: [256]u8 = undefined;
+    const bad = [_]Key{.{ .char = 'e' }} ++ keysOf("nope") ++ [_]Key{.enter} ++ @as([denied_ticks]Key, @splat(.timeout)) ++ [_]Key{.enter};
+    var f1 = FakeConsole{ .keys = &bad };
+    try testing.expectEqualStrings("root=/dev/x", run(f1.con(), &cfg, &buf, .{ .secure_boot = true }).?.boot.cmdline);
+    try testing.expect(std.mem.indexOf(u8, f1.text[0..f1.text_len], "Command line") == null);
+
+    const good = [_]Key{.{ .char = 'e' }} ++ keysOf("password") ++ [_]Key{.enter} ++ keysOf("!") ++ [_]Key{.enter};
+    var f2 = FakeConsole{ .keys = &good };
+    try testing.expectEqualStrings("root=/dev/x!", run(f2.con(), &cfg, &buf, .{ .secure_boot = true }).?.boot.cmdline);
+
+    // Without Secure Boot, the same entry is edited freely.
+    const free = [_]Key{.{ .char = 'e' }} ++ keysOf("?") ++ [_]Key{.enter};
+    var f3 = FakeConsole{ .keys = &free };
+    try testing.expectEqualStrings("root=/dev/x?", run(f3.con(), &cfg, &buf, .{}).?.boot.cmdline);
+}
+
+test "booting by hand without a menu, with and without Secure Boot" {
+    var open = try config.parse(testing.allocator, "", null);
+    defer open.deinit();
+    var locked = try config.parse(testing.allocator, "password = " ++ password_sha ++ "\n", null);
+    defer locked.deinit();
+
+    var none = FakeConsole{ .keys = &.{} };
+    // Secure Boot off: as before, with or without a configuration.
+    try testing.expect(unlockWithoutMenu(none.con(), null, false));
+    try testing.expect(unlockWithoutMenu(none.con(), &open, false));
+    try testing.expect(unlockWithoutMenu(none.con(), &locked, false));
+    // On: not without a password to ask for.
+    try testing.expect(!unlockWithoutMenu(none.con(), null, true));
+    try testing.expect(!unlockWithoutMenu(none.con(), &open, true));
+
+    const good = keysOf("password") ++ [_]Key{.enter};
+    var f1 = FakeConsole{ .keys = &good };
+    try testing.expect(unlockWithoutMenu(f1.con(), &locked, true));
+    const bad = keysOf("nope") ++ [_]Key{.enter} ++ @as([denied_ticks]Key, @splat(.timeout));
+    var f2 = FakeConsole{ .keys = &bad };
+    try testing.expect(!unlockWithoutMenu(f2.con(), &locked, true));
 }

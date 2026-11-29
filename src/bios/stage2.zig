@@ -420,7 +420,7 @@ export fn stage2_main() callconv(.c) noreturn {
                 var failed = false; // from then on, only a key starts anything
                 while (true) {
                     var cmd: [common.menu.max_cmdline]u8 = undefined;
-                    const result = common.menu.run(c, &cfg, &cmd, failed) orelse break;
+                    const result = common.menu.run(c, &cfg, &cmd, .{ .after_failure = failed }) orelse break;
                     failed = true;
                     const choice = switch (result) {
                         .boot => |choice| choice,

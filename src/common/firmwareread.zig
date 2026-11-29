@@ -1,0 +1,202 @@
+//! Reads sectors through a UEFI firmware's `ReadBlocks`: in pieces of a
+//! limited size, trying a failed piece again, and keeping the firmware's own
+//! status so that a failure can be reported as the firmware gave it.
+//!
+//! Some firmware has trouble with large transfers. As a precedent, Linux's
+//! EFI stub reads the files named on its command line in 1 MiB pieces on x86
+//! (`handle_cmdline_files` in drivers/firmware/efi/libstub/file.c, which
+//! reads through the file protocol rather than `ReadBlocks`).
+//!
+//! The firmware is reached through a `source` so that this can be tested
+//! without one. It provides:
+//!
+//!   read(lba: u64, buf: []u8) uefi.Status        one call to the firmware
+//!   failed(Failure) void                         told of every failed attempt
+//!   pause(microseconds: usize) void              waits before another attempt
+
+const std = @import("std");
+const Status = std.os.uefi.Status;
+
+/// The most asked of the firmware in one call. A multiple of every sector size
+/// dklilo accepts, and of every buffer alignment it accepts.
+pub const max_chunk = 1024 * 1024;
+
+/// The waits before the second and later attempts at a piece, in
+/// microseconds. They grow, to give a drive that is spinning up or a USB
+/// device that is recovering more time.
+const retry_waits = [_]usize{ 100_000, 500_000, 1_000_000 };
+
+/// How many times one piece is asked for before giving up.
+pub const max_attempts = retry_waits.len + 1;
+
+/// One attempt that failed.
+pub const Failure = struct {
+    lba: u64,
+    /// Sectors asked for.
+    blocks: usize,
+    status: Status,
+    /// 1 for the first attempt at this piece.
+    attempt: u8,
+    /// Whether the same piece is about to be asked for again.
+    retrying: bool,
+};
+
+/// Whether asking again could give another answer. These say that the request
+/// or the medium is wrong, which waiting doesn't change. (`media_changed`
+/// matters most: what was read so far may be from another disc.)
+fn worthRetrying(status: Status) bool {
+    return switch (status) {
+        .no_media, .media_changed, .invalid_parameter, .bad_buffer_size, .unsupported, .access_denied, .security_violation => false,
+        else => true,
+    };
+}
+
+/// The name of a status, as in the UEFI specification without `EFI_`.
+pub fn statusName(status: Status) []const u8 {
+    return std.enums.tagName(Status, status) orelse "unknown status";
+}
+
+/// Fills `buf` (whole sectors) from `lba`. With `bounce`, the firmware reads
+/// into it and the data is copied on, for a `buf` that isn't aligned as the
+/// device needs. Without, it reads straight into `buf`.
+pub fn read(source: anytype, lba: u64, sector_size: u32, buf: []u8, bounce: ?[]u8) error{IoError}!void {
+    const limit = if (bounce) |b| @min(b.len, max_chunk) else max_chunk;
+    var done: usize = 0;
+    while (done < buf.len) {
+        const n = @min(buf.len - done, limit);
+        const piece = buf[done..][0..n];
+        const target = if (bounce) |b| b[0..n] else piece;
+        try readPiece(source, lba + done / sector_size, sector_size, target);
+        if (bounce != null) @memcpy(piece, target);
+        done += n;
+    }
+}
+
+fn readPiece(source: anytype, lba: u64, sector_size: u32, target: []u8) error{IoError}!void {
+    var attempt: u8 = 1;
+    while (true) : (attempt += 1) {
+        const status = source.read(lba, target);
+        if (status == .success) return;
+        const retrying = attempt < max_attempts and worthRetrying(status);
+        source.failed(.{
+            .lba = lba,
+            .blocks = target.len / sector_size,
+            .status = status,
+            .attempt = attempt,
+            .retrying = retrying,
+        });
+        if (!retrying) return error.IoError;
+        source.pause(retry_waits[attempt - 1]);
+    }
+}
+
+// ---- tests -----------------------------------------------------------------
+
+const testing = std.testing;
+
+/// A firmware that reads from a pattern, fails when told to, and records what
+/// it was asked.
+const FakeSource = struct {
+    const sector = 2048;
+
+    /// The statuses of the first calls; later ones succeed.
+    script: []const Status = &.{},
+    calls: usize = 0,
+    largest: usize = 0,
+    next_lba: u64 = 0,
+    failures: usize = 0,
+    last: ?Failure = null,
+    paused: usize = 0,
+
+    fn byteAt(offset: u64) u8 {
+        return @truncate(offset *% 31 +% offset / sector);
+    }
+
+    fn read(self: *FakeSource, lba: u64, buf: []u8) Status {
+        defer self.calls += 1;
+        self.largest = @max(self.largest, buf.len);
+        self.next_lba = lba;
+        const status = if (self.calls < self.script.len) self.script[self.calls] else .success;
+        if (status != .success) {
+            @memset(buf, 0xEE); // a failed read leaves nothing of use
+            return status;
+        }
+        for (buf, 0..) |*b, i| b.* = byteAt(lba * sector + i);
+        return .success;
+    }
+
+    fn failed(self: *FakeSource, f: Failure) void {
+        self.failures += 1;
+        self.last = f;
+    }
+
+    fn pause(self: *FakeSource, microseconds: usize) void {
+        self.paused += microseconds;
+    }
+
+    fn expectData(lba: u64, buf: []const u8) !void {
+        for (buf, 0..) |b, i| if (b != byteAt(lba * sector + i)) return error.WrongData;
+    }
+};
+
+test "a large read is asked for in pieces" {
+    const buf = try testing.allocator.alloc(u8, 3 * max_chunk + FakeSource.sector);
+    defer testing.allocator.free(buf);
+    var fw = FakeSource{};
+    try read(&fw, 7, FakeSource.sector, buf, null);
+    try testing.expectEqual(@as(usize, 4), fw.calls);
+    try testing.expectEqual(@as(usize, max_chunk), fw.largest);
+    try testing.expectEqual(@as(u64, 7 + 3 * max_chunk / FakeSource.sector), fw.next_lba);
+    try FakeSource.expectData(7, buf);
+}
+
+test "through a bounce buffer, pieces are no larger than it" {
+    var buf: [10 * FakeSource.sector]u8 = undefined;
+    var bounce: [4 * FakeSource.sector]u8 = undefined;
+    var fw = FakeSource{};
+    try read(&fw, 3, FakeSource.sector, &buf, &bounce);
+    try testing.expectEqual(@as(usize, 3), fw.calls);
+    try testing.expectEqual(@as(usize, bounce.len), fw.largest);
+    try FakeSource.expectData(3, &buf);
+}
+
+test "a failed piece is asked for again, and only that piece" {
+    const buf = try testing.allocator.alloc(u8, 2 * max_chunk);
+    defer testing.allocator.free(buf);
+    var fw = FakeSource{ .script = &.{ .success, .device_error, .timeout } };
+    try read(&fw, 0, FakeSource.sector, buf, null);
+    try testing.expectEqual(@as(usize, 4), fw.calls);
+    try testing.expectEqual(@as(usize, 2), fw.failures);
+    try testing.expectEqual(Status.timeout, fw.last.?.status);
+    try testing.expectEqual(@as(u8, 2), fw.last.?.attempt);
+    try testing.expect(fw.last.?.retrying);
+    try testing.expectEqual(@as(u64, max_chunk / FakeSource.sector), fw.last.?.lba);
+    try testing.expectEqual(@as(usize, retry_waits[0] + retry_waits[1]), fw.paused);
+    try FakeSource.expectData(0, buf);
+}
+
+test "giving up keeps the firmware's status" {
+    var buf: [FakeSource.sector]u8 = undefined;
+    var fw = FakeSource{ .script = &@as([max_attempts]Status, @splat(.device_error)) };
+    try testing.expectError(error.IoError, read(&fw, 5, FakeSource.sector, &buf, null));
+    try testing.expectEqual(@as(usize, max_attempts), fw.calls);
+    try testing.expectEqual(@as(usize, max_attempts), fw.failures);
+    try testing.expect(!fw.last.?.retrying);
+    try testing.expectEqual(Status.device_error, fw.last.?.status);
+    try testing.expectEqual(@as(usize, 1), fw.last.?.blocks);
+}
+
+test "a status that waiting can't change is not retried" {
+    var buf: [FakeSource.sector]u8 = undefined;
+    for ([_]Status{ .no_media, .media_changed, .invalid_parameter }) |status| {
+        var fw = FakeSource{ .script = &.{status} };
+        try testing.expectError(error.IoError, read(&fw, 0, FakeSource.sector, &buf, null));
+        try testing.expectEqual(@as(usize, 1), fw.calls);
+        try testing.expectEqual(@as(usize, 0), fw.paused);
+    }
+}
+
+test "a status without a name is still reported" {
+    try testing.expectEqualStrings("device_error", statusName(.device_error));
+    try testing.expectEqualStrings("unknown status", statusName(@fromBackingInt(@intCast(12345))));
+}
