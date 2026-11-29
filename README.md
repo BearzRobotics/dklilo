@@ -77,9 +77,12 @@ software RAID, btrfs RAID0/5/6, NTFS/XFS readers, network boot, Multiboot,
 Install the new `dklilo`, then run the same `install-bios` or `install-uefi`
 command again. New in 0.0.6:
 
-- **UEFI disk reads** are made in pieces of at most 1 MiB and tried up to 4
-  times. A failed read, `LoadImage` or `StartImage` is printed with the
-  firmware's own status. If a boot fails, note those lines.
+- **UEFI disk reads** that fail are made again in pieces of at most 1 MiB,
+  each tried up to 4 times. A failed read, `LoadImage` or `StartImage` is
+  printed with the firmware's own status. If a boot fails, note those lines.
+- **Known problem:** under QEMU with KVM, booting UEFI from an emulated IDE CD
+  (`-machine pc`) often stalls or fails, with older dklilo too. A SATA CD or a
+  USB stick did much better in testing, though not without any failures.
 - **Secure Boot** with your own keys
   ([docs/secure-boot.md](docs/secure-boot.md)). With it on, editing and
   booting by hand need the `password`, and **a missing or broken

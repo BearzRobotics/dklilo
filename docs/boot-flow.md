@@ -84,9 +84,12 @@ same stage 2 copy inside the ISO.
    (docs/zig-uefi-targets.md explains why).
 2. **Disks.** dklilo asks the firmware for every `BlockIo` handle that is a
    whole disk and reads those with its own partition and filesystem code.
-   `ReadBlocks` is asked for at most 1 MiB at a time (256 KiB through the
-   bounce buffer, for a buffer the device can't take). A failed piece is tried
-   up to 4 times, waiting 0.1, 0.5 and 1 s between, unless the status says
+   `ReadBlocks` is asked for up to 64 MiB at once. If that fails, the same
+   sectors are read again in pieces of at most 1 MiB. (Through the bounce
+   buffer, for a buffer the device can't take, every request is at most
+   256 KiB.) Small pieces aren't used from the start because more requests can
+   be worse: with an emulated IDE CD under KVM, some are never answered
+   (`src/common/firmwareread.zig`). A failed piece is tried up to 4 times, waiting 0.1, 0.5 and 1 s between, unless the status says
    that the request or medium is wrong. Every failed attempt is printed with
    the disk, sectors and the firmware's status
    (`src/common/firmwareread.zig`). After the first failure, each call is also

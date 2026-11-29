@@ -182,13 +182,16 @@ var last_failure: ?ReadFailure = null;
 
 fn sayReadFailure(r: ReadFailure) void {
     const f = r.failure;
-    say("\r\ndisk {d}: reading {d} sectors of {d} bytes at LBA {d}: {s} (status 0x{x}), attempt {d} of {d}{s}\r\n", .{
+    say("\r\ndisk {d}: reading {d} sectors of {d} bytes at LBA {d}: {s} (status 0x{x}){s}", .{
         r.disk,
         f.blocks,
         r.sector_size,
         f.lba,
         common.firmwareread.statusName(f.status),
         @backingInt(f.status),
+        if (f.in_pieces) ", reading it again in smaller pieces\r\n" else "",
+    });
+    if (!f.in_pieces) say(", attempt {d} of {d}{s}\r\n", .{
         f.attempt,
         common.firmwareread.max_attempts,
         if (f.retrying) ", trying again" else ", giving up",
