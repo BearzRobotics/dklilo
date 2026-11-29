@@ -272,6 +272,113 @@ pub fn chooseConfig(candidates: []const Candidate, previous: common.bootrecord.R
     return null;
 }
 
+// ---- a configuration to be installed ---------------------------------------
+
+/// The names the loaders look a configuration up by (SPEC 5.3), the first
+/// preferred. `esp` counts on FAT only.
+pub const ConfigName = enum {
+    esp,
+    boot,
+    root,
+
+    pub fn path(n: ConfigName) []const u8 {
+        return switch (n) {
+            .esp => "/EFI/dklilo/dklilo.conf",
+            .boot => "/boot/dklilo.conf",
+            .root => "/dklilo.conf",
+        };
+    }
+
+    /// The name `path_in_filesystem` is, or null if the loaders don't look
+    /// there. FAT names don't differ by case.
+    pub fn of(path_in_filesystem: []const u8, fat: bool) ?ConfigName {
+        for (std.enums.values(ConfigName)) |n| {
+            if (n == .esp and !fat) continue;
+            const same = if (fat)
+                std.ascii.eqlIgnoreCase(n.path(), path_in_filesystem)
+            else
+                std.mem.eql(u8, n.path(), path_in_filesystem);
+            if (same) return n;
+        }
+        return null;
+    }
+};
+
+/// The configurations one partition of the boot disk holds. Partitions are
+/// given in the order the loaders see them.
+pub const ConfigsOn = struct {
+    number: u8,
+    esp: bool = false,
+    boot: bool = false,
+    root: bool = false,
+
+    fn has(c: ConfigsOn, n: ConfigName) bool {
+        return switch (n) {
+            .esp => c.esp,
+            .boot => c.boot,
+            .root => c.root,
+        };
+    }
+};
+
+pub const Firmware = enum { bios, uefi };
+
+pub const Preferred = struct { number: u8, name: ConfigName };
+
+/// The configuration the loader would read in place of the one to be written
+/// as `name` on partition `number`, or null if it would read that one. BIOS
+/// reads the partition the installer records; UEFI searches the boot disk
+/// (`volumes.Set.findConfig`).
+pub fn preferredConfig(firmware: Firmware, volumes: []const ConfigsOn, number: u8, name: ConfigName) ?Preferred {
+    if (firmware == .uefi) {
+        for (volumes) |v| {
+            if (name == .esp and v.number == number) break;
+            if (v.esp and v.number != number) return .{ .number = v.number, .name = .esp };
+        }
+        if (name != .esp) for (volumes) |v| {
+            if (v.number == number) break;
+            if (v.boot) return .{ .number = v.number, .name = .boot };
+            if (v.root) return .{ .number = v.number, .name = .root };
+        };
+    }
+    for (volumes) |v| {
+        if (v.number != number) continue;
+        for (std.enums.values(ConfigName)) |better| {
+            if (better == name) break;
+            if (v.has(better)) return .{ .number = number, .name = better };
+        }
+    }
+    return null;
+}
+
+test "the names the loaders look for" {
+    try testing.expectEqual(ConfigName.boot, ConfigName.of("/boot/dklilo.conf", false).?);
+    try testing.expectEqual(ConfigName.root, ConfigName.of("/dklilo.conf", false).?);
+    try testing.expectEqual(ConfigName.esp, ConfigName.of("/efi/DKLILO/dklilo.conf", true).?);
+    try testing.expect(ConfigName.of("/EFI/dklilo/dklilo.conf", false) == null);
+    try testing.expect(ConfigName.of("/Boot/dklilo.conf", false) == null);
+    try testing.expect(ConfigName.of("/@/boot/dklilo.conf", false) == null);
+}
+
+test "which configuration the loader would read instead" {
+    const none: ?Preferred = null;
+    const vols = [_]ConfigsOn{ .{ .number = 1, .esp = true }, .{ .number = 2, .boot = true }, .{ .number = 3, .root = true } };
+    // BIOS goes by the recorded partition alone.
+    try testing.expectEqual(none, preferredConfig(.bios, &vols, 3, .root));
+    try testing.expectEqualDeep(@as(?Preferred, .{ .number = 2, .name = .boot }), preferredConfig(.bios, &.{.{ .number = 2, .boot = true }}, 2, .root));
+    // UEFI takes any ESP configuration first, then the first partition's.
+    try testing.expectEqualDeep(@as(?Preferred, .{ .number = 1, .name = .esp }), preferredConfig(.uefi, &vols, 2, .boot));
+    try testing.expectEqualDeep(@as(?Preferred, .{ .number = 2, .name = .boot }), preferredConfig(.uefi, vols[1..], 3, .root));
+    try testing.expectEqual(none, preferredConfig(.uefi, vols[1..], 2, .boot));
+    try testing.expectEqual(none, preferredConfig(.uefi, &vols, 1, .esp));
+    // An ESP configuration on a later partition doesn't win over an earlier one.
+    const two = [_]ConfigsOn{ .{ .number = 1 }, .{ .number = 2, .esp = true } };
+    try testing.expectEqual(none, preferredConfig(.uefi, &two, 1, .esp));
+    try testing.expectEqualDeep(@as(?Preferred, .{ .number = 2, .name = .esp }), preferredConfig(.uefi, &two, 1, .boot));
+    // The file being written doesn't take precedence over itself.
+    try testing.expectEqual(none, preferredConfig(.uefi, &.{.{ .number = 4, .boot = true }}, 4, .boot));
+}
+
 // ---- the loader already on removable media ---------------------------------
 
 /// Is `image` a dklilo UEFI loader, of this version or another? Every build

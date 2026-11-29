@@ -2,8 +2,8 @@
 //!
 //!   dklilo check [conf] [--device DEV]
 //!   dklilo password [--iterations N]
-//!   dklilo install-bios <disk> [--config-partition N|none] [--force] [--yes]
-//!   dklilo install-uefi <esp-dir> [--removable [--force]] [--loader FILE] [--replace-signed] [--entry-file F] [--device DEV] [--yes]
+//!   dklilo install-bios <disk> [--config FILE [--replace-config] | --config-partition N|none] [--force] [--yes]
+//!   dklilo install-uefi <esp-dir> [--removable [--force]] [--config FILE [--replace-config]] [--loader FILE] [--replace-signed] [--entry-file F] [--device DEV] [--yes]
 //!   dklilo config [--boot DIR] [-o FILE] [--force] [--root DEV] [--append STR] [--no-windows]
 //!   dklilo mkiso-images <dir> [--loader FILE]
 //!   dklilo efi-loader <file> [--arch ARCH] [--force]
@@ -75,20 +75,66 @@ fn isOption(a: []const u8) bool {
     return a.len > 1 and a[0] == '-';
 }
 
+const help_text =
+    \\Usage: dklilo COMMAND [OPTIONS]
+    \\
+    \\Set up a configuration:
+    \\
+    \\  config                      Write a first dklilo.conf
+    \\      --boot DIR                Where the kernels are (default /boot)
+    \\      -o FILE                   Write to FILE, not standard output
+    \\      --force                   Overwrite that FILE
+    \\      --root DEV                Root device to put in the entries
+    \\      --append STR              Kernel options (default "ro quiet")
+    \\      --no-windows              Add no Windows entry
+    \\
+    \\  check [CONF]                Check a configuration (default /boot/dklilo.conf)
+    \\      --device DEV              Check the one on DEV, found as the loader would
+    \\
+    \\  password                    Make a "password =" line
+    \\      --iterations N            How much work each guess takes
+    \\
+    \\Install the boot loader:
+    \\
+    \\  install-bios DISK           Install on a BIOS disk, such as /dev/sda
+    \\      --config-partition N      Record the partition that holds dklilo.conf
+    \\                                (or "none")
+    \\      --force                   Replace an older dklilo of unknown length
+    \\
+    \\  install-uefi ESP-DIR        Install on a mounted EFI System Partition
+    \\      --arch ARCH               x64, aa64, arm or riscv64
+    \\      --removable               Install as the fallback loader, no boot entry
+    \\      --force                   With --removable, replace another loader
+    \\      --loader FILE             Install FILE, such as a signed loader
+    \\      --replace-signed          Let an unsigned loader replace a signed one
+    \\      --entry-file FILE         Write the boot entry to FILE, not the firmware
+    \\      --device DEV              The partition ESP-DIR is on
+    \\
+    \\  Both installers also take:
+    \\      --config FILE             Install FILE as the configuration
+    \\      --replace-config          Replace a different one (kept as .old)
+    \\      --yes                     Don't ask before writing
+    \\
+    \\Build images and loaders:
+    \\
+    \\  mkiso-images DIR            Write the boot images for an ISO into DIR
+    \\      --arch ARCH
+    \\      --loader FILE
+    \\
+    \\  efi-loader FILE             Write the unsigned UEFI loader, to be signed
+    \\      --arch ARCH
+    \\      --force                   Overwrite FILE
+    \\
+    \\  isohybrid ISO               Make a built ISO boot from USB under BIOS
+    \\      --yes                     Don't ask before writing
+    \\
+    \\"dklilo help" shows this. dklilo(1) and dklilo.conf(5) say more.
+    \\
+;
+
+/// For a command line that can't be understood.
 fn usage() u8 {
-    err(
-        \\usage:
-        \\  dklilo check [conf] [--device DEV]
-        \\  dklilo password [--iterations N]
-        \\  dklilo install-bios <disk> [--config-partition N|none] [--force] [--yes]
-        \\  dklilo install-uefi <esp-dir> [--arch ARCH] [--removable [--force]] [--loader FILE] [--replace-signed]
-        \\                     [--entry-file FILE] [--device DEV] [--yes]
-        \\  dklilo config [--boot DIR] [-o FILE] [--force] [--root DEV] [--append STR] [--no-windows]
-        \\  dklilo mkiso-images <dir> [--arch ARCH] [--loader FILE]
-        \\  dklilo efi-loader <file> [--arch ARCH] [--force]
-        \\  dklilo isohybrid <iso> [--yes]
-        \\
-    , .{});
+    err(help_text, .{});
     return 2;
 }
 
@@ -122,6 +168,14 @@ const Device = struct {
     }
     fn close(self: *Device) void {
         self.file.close(io_global);
+    }
+    /// Drops what Linux has cached of a block device. A whole disk is cached
+    /// apart from its partitions, so what was read from it earlier stays as it
+    /// was while a filesystem mounted from a partition changes the disk. Needs
+    /// privileges; without them nothing is dropped. Does nothing to a file.
+    fn dropCache(self: *Device) void {
+        const BLKFLSBUF: u32 = 0x1261;
+        _ = std.os.linux.ioctl(self.file.handle, BLKFLSBUF, 0);
     }
     fn readAt(self: *Device, off: u64, buf: []u8) !void {
         const n = try self.file.readPositionalAll(io_global, buf, off);
@@ -179,6 +233,8 @@ fn installBios(args: []const [:0]const u8) !u8 {
     var yes = false;
     var force = false;
     var config_choice: ConfigChoice = .automatic;
+    var config_file: ?[]const u8 = null;
+    var replace_config = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -186,6 +242,14 @@ fn installBios(args: []const [:0]const u8) !u8 {
             yes = true;
         } else if (std.mem.eql(u8, a, "--force")) {
             force = true;
+        } else if (std.mem.eql(u8, a, "--config") and i + 1 < args.len) {
+            i += 1;
+            config_file = args[i];
+        } else if (std.mem.eql(u8, a, "--replace-config")) {
+            replace_config = true;
+        } else if (std.mem.eql(u8, a, "--system-root") and i + 1 < args.len) {
+            i += 1;
+            system_root = args[i];
         } else if (std.mem.eql(u8, a, "--config-partition") and i + 1 < args.len) {
             i += 1;
             if (std.mem.eql(u8, args[i], "none")) {
@@ -200,6 +264,9 @@ fn installBios(args: []const [:0]const u8) !u8 {
         } else if (disk_path == null and !isOption(a)) disk_path = a else return usage();
     }
     const path = disk_path orelse return usage();
+    if (replace_config and config_file == null) return usage();
+    // A custom configuration settles which partition is recorded.
+    if (config_file != null and config_choice != .automatic) return usage();
     const partition = namesPartition(path) catch |e| {
         err("dklilo: cannot tell whether {s} is a disk or a partition: {s}\n", .{ path, @errorName(e) });
         return 1;
@@ -260,10 +327,24 @@ fn installBios(args: []const [:0]const u8) !u8 {
         return 1;
     };
 
-    const found = (try configRecord(path, config_choice, p.previous_record)) orelse return 1;
+    var custom: ?CustomConfig = null;
+    if (config_file) |file| {
+        custom = (try prepareConfig(.{
+            .source = file,
+            .destination = try systemConfigPath(),
+            .disk = path,
+            .firmware = .bios,
+            .replace = replace_config,
+        })) orelse return 1;
+    }
+    const found: ConfigRecord = if (custom) |c| .{
+        .record = c.record,
+        .note = try std.fmt.allocPrint(arena_global, "  configuration: recorded as partition {d}\n", .{c.number}),
+    } else (try configRecord(path, config_choice, p.previous_record)) orelse return 1;
     plan.setConfigRecord(padded, found.record);
 
     out("Installing the BIOS boot loader on {s}:\n", .{path});
+    if (custom) |c| c.describe();
     const writes = p.writes();
     for (writes) |w| out("  write {s}: offset {d}, {d} bytes\n", .{ w.what, w.offset, w.data.len });
     out("  stage 2 at LBA {d} ({d} sectors)\n", .{ p.stage2_lba, p.stage2_sectors });
@@ -275,6 +356,7 @@ fn installBios(args: []const [:0]const u8) !u8 {
         out("Aborted; nothing was written.\n", .{});
         return 1;
     }
+    if (custom) |c| if (!c.install()) return 1;
     // Each write is on the disk before the next starts, so the MBR never
     // points at a stage 2 that isn't there.
     for (writes) |w| {
@@ -293,12 +375,14 @@ fn installBios(args: []const [:0]const u8) !u8 {
 
 const ConfigChoice = union(enum) { automatic, none, partition: u8 };
 
-/// What to record about where `dklilo.conf` is, and the line that says so.
-/// Null if it can't be done as asked (reported).
-fn configRecord(disk_path: []const u8, choice: ConfigChoice, previous: common.bootrecord.Record) !?struct {
+const ConfigRecord = struct {
     record: common.bootrecord.Record,
     note: []const u8,
-} {
+};
+
+/// What to record about where `dklilo.conf` is, and the line that says so.
+/// Null if it can't be done as asked (reported).
+fn configRecord(disk_path: []const u8, choice: ConfigChoice, previous: common.bootrecord.Record) !?ConfigRecord {
     if (choice == .none) return .{ .record = .none, .note = "  configuration: not recorded; the loader will search for it\n" };
     var disks: Disks = .{};
     defer disks.deinit();
@@ -385,6 +469,281 @@ fn addMountedConfigs(
             break;
         } else try candidates.append(arena_global, .{ .number = vol.number, .record = .of(vol), .running = running, .mounted = true });
     }
+}
+
+// ---- a custom configuration ------------------------------------------------
+
+/// The directory `/` of the system being installed, given as `--system-root
+/// DIR` by tests. In a chroot into that system it is `/`.
+var system_root: []const u8 = "/";
+
+fn systemConfigPath() ![]const u8 {
+    return std.fs.path.join(arena_global, &.{ canonical(system_root), "boot/dklilo.conf" });
+}
+
+/// A configuration given with `--config`, checked and ready to be written
+/// where the loader will look (SPEC 5.10).
+const CustomConfig = struct {
+    source: []const u8,
+    destination: []const u8,
+    data: []const u8,
+    /// The different file now at `destination`, which is kept.
+    old: ?[]const u8,
+    unchanged: bool,
+    /// The partition `destination` is on.
+    number: u8,
+    record: common.bootrecord.Record,
+
+    const old_suffix = ".old";
+
+    fn describe(c: CustomConfig) void {
+        if (c.unchanged) return out("  configuration: {s} is already the same as {s}\n", .{ c.destination, c.source });
+        if (c.old != null) out("  keep the old configuration as {s}{s}\n", .{ c.destination, old_suffix });
+        out("  write the configuration: {s} to {s} ({d} bytes)\n", .{ c.source, c.destination, c.data.len });
+    }
+
+    /// Puts the file in place and on disk. False if it can't be (reported).
+    fn install(c: CustomConfig) bool {
+        if (c.unchanged) return true;
+        c.write() catch |e| {
+            err("dklilo: cannot write {s}: {s}. The boot loader is not installed.\n", .{ c.destination, @errorName(e) });
+            return false;
+        };
+        return true;
+    }
+
+    fn write(c: CustomConfig) !void {
+        const parent = std.fs.path.dirname(c.destination) orelse return error.BadPathName;
+        const name = std.fs.path.basename(c.destination);
+        try Io.Dir.cwd().createDirPath(io_global, parent);
+        // `iterate` for a real descriptor: `syncfs` refuses a path-only one.
+        var dir = try Io.Dir.cwd().openDir(io_global, parent, .{ .iterate = true });
+        defer dir.close(io_global);
+        if (c.old) |old| {
+            const kept = try std.mem.concat(arena_global, u8, &.{ name, old_suffix });
+            try safefile.write(io_global, dir, kept, old, true);
+        }
+        try safefile.write(io_global, dir, name, c.data, true);
+        if (std.os.linux.errno(std.os.linux.syncfs(dir.handle)) != .SUCCESS) return error.SyncFailed;
+    }
+};
+
+/// The mount `path` is on, or would be: of the nearest directory that exists.
+fn mountHolding(path: []const u8) ?struct { mount: mounts.Mount, dir: []const u8 } {
+    var dir = std.fs.path.dirname(path) orelse return null;
+    while (true) {
+        if (Io.Dir.cwd().statFile(io_global, dir, .{})) |_| break else |_| {}
+        dir = std.fs.path.dirname(dir) orelse return null;
+    }
+    const mount = mountOf(canonical(dir)) orelse return null;
+    return .{ .mount = mount, .dir = canonical(dir) };
+}
+
+/// The value of `name=` among a mount's options.
+fn mountOption(options: []const u8, name: []const u8) ?[]const u8 {
+    var it = std.mem.tokenizeScalar(u8, options, ',');
+    while (it.next()) |option| {
+        if (std.mem.startsWith(u8, option, name) and option.len > name.len and option[name.len] == '=')
+            return option[name.len + 1 ..];
+    }
+    return null;
+}
+
+/// Which names hold a configuration on each partition of `disk_path` that
+/// matters: as seen through the mounted filesystem where there is one (the disk
+/// beneath it may be behind), as the loader would read it otherwise.
+fn configsOnDisk(disk_path: []const u8, set: *common.volumes.Set) ![]plan.ConfigsOn {
+    var all: std.ArrayList(plan.ConfigsOn) = .empty;
+    const text = readStreamed(mountinfoPath()) catch "";
+    const disk = canonical(disk_path);
+    const table = try mounts.list(arena_global, text);
+    for (set.vols.items) |*v| {
+        if (v.disk != 0 or v.number == 0) continue;
+        var here = plan.ConfigsOn{ .number = v.number };
+        // The mount showing the top of this partition's filesystem, if any.
+        const top: ?mounts.Mount = for (table) |m| {
+            const source = m.device() orelse continue;
+            const p = (findPartition(source) catch continue) orelse continue;
+            if (p.number != v.number or !std.mem.eql(u8, canonical(p.disk), disk)) continue;
+            if ((try m.pathOf(arena_global, m.point)).len == 0) break m;
+        } else null;
+        const fat = if (v.filesystem(gpa_global)) |fs| fs.* == .fat else false;
+        for (std.enums.values(plan.ConfigName)) |name| {
+            if (name == .esp and !fat) continue;
+            const found = if (top) |m| blk: {
+                const file = try std.fs.path.join(arena_global, &.{ m.point, name.path()[1..] });
+                const holder = (try mounts.find(arena_global, text, file)) orelse break :blk false;
+                if (!std.mem.eql(u8, holder.point, m.point)) break :blk false;
+                const stat = Io.Dir.cwd().statFile(io_global, file, .{}) catch break :blk false;
+                break :blk stat.kind == .file;
+            } else blk: {
+                const fs = v.filesystem(gpa_global) orelse break :blk false;
+                const file = fs.lookup(name.path()) catch break :blk false;
+                break :blk file.is_regular;
+            };
+            if (!found) continue;
+            switch (name) {
+                .esp => here.esp = true,
+                .boot => here.boot = true,
+                .root => here.root = true,
+            }
+        }
+        try all.append(arena_global, here);
+    }
+    return all.items;
+}
+
+/// Does the loader, reading the filesystem on `vol` from the disk, find the
+/// directory `dir` (as it would name it) to be the one that `mount` shows?
+/// It reads a btrfs filesystem's default subvolume, which need not be the one
+/// mounted. (FAT has nothing like that.)
+fn loaderSeesDirectory(vol: *common.volumes.Volume, dir: []const u8, live_dir: []const u8, mount: mounts.Mount) bool {
+    const fs = vol.filesystem(gpa_global) orelse return false;
+    if (fs.* == .fat) return true;
+    const seen = fs.lookup(if (dir.len == 0) "/" else dir) catch return false;
+    if (!seen.is_dir) return false;
+    // A test's made-up mount table shows a directory that only stands for the
+    // one on the disk: their inode numbers have nothing to do with each other.
+    if (mountinfo_override != null) return true;
+    const stat = Io.Dir.cwd().statFile(io_global, live_dir, .{}) catch return false;
+    switch (seen.impl) {
+        .ext4 => |inode| return inode.number == stat.inode,
+        .btrfs => |inode| {
+            // Inode numbers repeat between subvolumes.
+            const id = mountOption(mount.options, "subvolid") orelse return inode.ino == stat.inode;
+            const mounted = std.fmt.parseInt(u64, id, 10) catch return false;
+            return inode.ino == stat.inode and inode.subvol == mounted;
+        },
+        .iso9660, .fat => return true,
+    }
+}
+
+/// Reads and checks the file given with `--config`, and makes sure that the
+/// loader would read the copy at `destination`. Nothing is written. Null if it
+/// can't be installed as asked (reported).
+fn prepareConfig(request: struct {
+    source: []const u8,
+    destination: []const u8,
+    /// The disk the loader is being installed to.
+    disk: []const u8,
+    firmware: plan.Firmware,
+    replace: bool,
+    /// The partition device `destination` is on, if not the one mounted there.
+    device: ?[]const u8 = null,
+}) !?CustomConfig {
+    const destination = request.destination;
+    const data = Io.Dir.cwd().readFileAlloc(io_global, request.source, arena_global, .limited(1 << 20)) catch |e| {
+        err("dklilo: cannot read {s}: {s}\n", .{ request.source, @errorName(e) });
+        return null;
+    };
+
+    const holding = mountHolding(destination) orelse {
+        err("dklilo: cannot tell which filesystem {s} would be on.\n  (In a chroot, the directory you change into has to be a mount point.)\n", .{destination});
+        return null;
+    };
+    const mount = holding.mount;
+    const device = request.device orelse mount.device() orelse {
+        err("dklilo: {s} would be on a {s} filesystem mounted at {s}, with no device; the loader could not read it\n", .{ destination, mount.fstype, mount.point });
+        return null;
+    };
+    const target = (findPartition(device) catch null) orelse {
+        err("dklilo: {s} would be on {s}, which is not a partition; the loader could not read it\n", .{ destination, device });
+        return null;
+    };
+    if (!std.mem.eql(u8, canonical(target.disk), canonical(request.disk))) {
+        err("dklilo: {s} is on {s}, not on {s}, which the loader is being installed to\n", .{ destination, target.disk, request.disk });
+        return null;
+    }
+    const number = std.math.cast(u8, target.number) orelse {
+        err("dklilo: partition {d} is beyond what the loader looks at\n", .{target.number});
+        return null;
+    };
+
+    // The disk is read underneath the mounted filesystem: write out what is
+    // still only in memory.
+    std.os.linux.sync();
+    var disks: Disks = .{};
+    defer disks.deinit();
+    var set = common.volumes.Set.init(gpa_global);
+    defer set.deinit();
+    _ = disks.add(&set, request.disk) catch |e| {
+        err("dklilo: cannot read {s}: {s}\n", .{ request.disk, @errorName(e) });
+        return null;
+    };
+    const vol = set.findPartition(0, number) orelse {
+        err("dklilo: {s} has no partition {d}\n", .{ request.disk, number });
+        return null;
+    };
+    const record = common.bootrecord.Record.of(vol);
+    const fs = vol.filesystem(gpa_global) orelse {
+        err("dklilo: the loader cannot read the filesystem on partition {d} of {s}\n", .{ number, request.disk });
+        return null;
+    };
+    const fat = fs.* == .fat;
+
+    // What the loader would call the file. The directory may not be made yet.
+    const parent = std.fs.path.dirname(destination) orelse return null;
+    const existing = try mount.pathOf(arena_global, holding.dir);
+    const missing = std.mem.trim(u8, canonical(parent)[@min(canonical(parent).len, holding.dir.len)..], "/");
+    const named = try std.mem.concat(arena_global, u8, &.{
+        existing, if (missing.len > 0) "/" else "", missing, "/", std.fs.path.basename(destination),
+    });
+    const name = plan.ConfigName.of(named, fat) orelse {
+        err("dklilo: on its filesystem {s} would be {s}, where the loader does not look\n", .{ destination, named });
+        return null;
+    };
+    if (!loaderSeesDirectory(vol, existing, holding.dir, mount)) {
+        err("dklilo: the loader would not find {s}: reading the disk, it sees another directory\n  there (on btrfs it reads the default subvolume, not the mounted one)\n", .{destination});
+        return null;
+    }
+    const others = try configsOnDisk(request.disk, &set);
+    if (plan.preferredConfig(request.firmware, others, number, name)) |other| {
+        err("dklilo: the loader would read {s} on partition {d} instead of {s}.\n  Remove or rename that one first.\n", .{ other.name.path(), other.number, destination });
+        return null;
+    }
+
+    var old: ?[]const u8 = null;
+    var unchanged = false;
+    if (Io.Dir.cwd().statFile(io_global, destination, .{ .follow_symlinks = false })) |stat| {
+        if (stat.kind != .file) {
+            err("dklilo: {s} is not an ordinary file; it is not replaced\n", .{destination});
+            return null;
+        }
+        const present = Io.Dir.cwd().readFileAlloc(io_global, destination, arena_global, .limited(1 << 20)) catch |e| {
+            err("dklilo: cannot read {s}: {s}\n", .{ destination, @errorName(e) });
+            return null;
+        };
+        if (std.mem.eql(u8, present, data)) {
+            unchanged = true;
+        } else if (request.replace) {
+            old = present;
+        } else {
+            err("dklilo: {s} exists and differs from {s}. Nothing was written.\n  Repeat with --replace-config to replace it; the old one is kept as {s}{s}.\n", .{ destination, request.source, destination, CustomConfig.old_suffix });
+            return null;
+        }
+    } else |e| switch (e) {
+        error.FileNotFound => {},
+        else => {
+            err("dklilo: cannot examine {s}: {s}\n", .{ destination, @errorName(e) });
+            return null;
+        },
+    }
+
+    // The same checks as `dklilo check`, on the filesystem it will be on.
+    out("Checking {s}:\n", .{request.source});
+    if (try checkText(&set, &disks, data, null, number) != 0) {
+        err("dklilo: {s} is not installed, and neither is the boot loader\n", .{request.source});
+        return null;
+    }
+    return .{
+        .source = request.source,
+        .destination = destination,
+        .data = data,
+        .old = old,
+        .unchanged = unchanged,
+        .number = number,
+        .record = record,
+    };
 }
 
 // ---- install-uefi ----------------------------------------------------------
@@ -510,6 +869,8 @@ fn installUefi(args: []const [:0]const u8) !u8 {
     var entry_file: ?[]const u8 = null;
     var loader_file: ?[]const u8 = null;
     var replace_signed = false;
+    var config_file: ?[]const u8 = null;
+    var replace_config = false;
     var device: ?[]const u8 = null;
     var arch = arch_mod.native();
     var i: usize = 0;
@@ -527,6 +888,14 @@ fn installUefi(args: []const [:0]const u8) !u8 {
         } else if (std.mem.eql(u8, a, "--loader") and i + 1 < args.len) {
             i += 1;
             loader_file = args[i];
+        } else if (std.mem.eql(u8, a, "--config") and i + 1 < args.len) {
+            i += 1;
+            config_file = args[i];
+        } else if (std.mem.eql(u8, a, "--replace-config")) {
+            replace_config = true;
+        } else if (std.mem.eql(u8, a, "--system-root") and i + 1 < args.len) {
+            i += 1;
+            system_root = args[i];
         } else if (std.mem.eql(u8, a, "--replace-signed")) {
             replace_signed = true;
         } else if (std.mem.eql(u8, a, "--entry-file") and i + 1 < args.len) {
@@ -543,6 +912,7 @@ fn installUefi(args: []const [:0]const u8) !u8 {
         } else return usage();
     }
     const esp_dir = esp orelse return usage();
+    if (replace_config and config_file == null) return usage();
 
     const loader = chooseLoader(loader_file, arch) orelse return 1;
     var name_buf: [64]u8 = undefined;
@@ -599,6 +969,8 @@ fn installUefi(args: []const [:0]const u8) !u8 {
     var load_option_buf: [512]u8 = undefined;
     var load_option: ?[]u8 = null;
     var entry_note: []const u8 = "";
+    // The disk the loader will boot from, which a configuration has to be on.
+    var boot_disk: ?[]const u8 = null;
     if (!removable) {
         const dev_path = device orelse blk: {
             const mount = mountOf(canonical(esp_dir)) orelse {
@@ -623,6 +995,7 @@ fn installUefi(args: []const [:0]const u8) !u8 {
             err("dklilo: {s} does not look like a partition\n", .{dev_path});
             return 1;
         };
+        boot_disk = sp.disk;
         var disk = Device.open(sp.disk, false) catch |e| {
             err("dklilo: cannot open {s}: {s}\n", .{ sp.disk, @errorName(e) });
             return 1;
@@ -649,10 +1022,41 @@ fn installUefi(args: []const [:0]const u8) !u8 {
         load_option = plan.buildLoadOption(&load_option_buf, "dklilo", pi, loader_path);
         entry_note = try std.fmt.allocPrint(arena_global, "  boot entry: partition {d} of {s}, {s}\n{s}", .{ pi.number, sp.disk, loader_path, entry_note });
     }
+    var custom: ?CustomConfig = null;
+    if (config_file) |file| {
+        // Removable media carry their own configuration, next to the loader.
+        var destination: []const u8 = undefined;
+        var holder: ?[]const u8 = null;
+        if (removable) {
+            const media = device orelse blk: {
+                const mount = mountOf(canonical(esp_dir));
+                break :blk (if (mount) |m| m.device() else null) orelse {
+                    err("dklilo: cannot tell which partition {s} is on; pass --device /dev/...\n", .{esp_dir});
+                    return 1;
+                };
+            };
+            const sp = (findPartition(media) catch null) orelse {
+                err("dklilo: {s} does not look like a partition\n", .{media});
+                return 1;
+            };
+            boot_disk = sp.disk;
+            holder = media;
+            destination = try std.fs.path.join(arena_global, &.{ canonical(esp_dir), "EFI/dklilo/dklilo.conf" });
+        } else destination = try systemConfigPath();
+        custom = (try prepareConfig(.{
+            .source = file,
+            .destination = destination,
+            .disk = boot_disk.?,
+            .firmware = .uefi,
+            .replace = replace_config,
+            .device = holder,
+        })) orelse return 1;
+    }
     const signature: []const u8 = if (loader.signed) "signed" else "unsigned";
     out("Installing the {s} UEFI boot loader into {s}:\n  copy {d} bytes ({s}) to {s}/{s}\n{s}{s}{s}", .{
         arch.tag(), esp_dir, loader.data.len, signature, esp_dir, target_rel, replacing, losing_signature, entry_note,
     });
+    if (custom) |c| c.describe();
     if (load_option != null) {
         if (entry_file) |f| out("  write the EFI_LOAD_OPTION to {s}\n", .{f}) else out("  create a Boot#### variable and put it first in BootOrder (efivarfs)\n", .{});
     }
@@ -660,6 +1064,8 @@ fn installUefi(args: []const [:0]const u8) !u8 {
         out("Aborted; nothing was written.\n", .{});
         return 1;
     }
+
+    if (custom) |c| if (!c.install()) return 1;
 
     // Copy the loader.
     // `iterate` for a real descriptor: `syncfs` refuses a path-only one.
@@ -788,7 +1194,20 @@ fn check(args: []const [:0]const u8) !u8 {
         };
     }
     defer gpa_global.free(text);
+    return checkText(&set, &disks, text, if (device != null) default_vol else null, partition_number);
+}
 
+/// Checks the configuration `text`. `on_device` is the volume it was read from
+/// with `--device`. Without, it belongs to this machine, on partition
+/// `partition_number` of the first disk of `set` (null for the whole disk).
+fn checkText(
+    set: *common.volumes.Set,
+    disks: *Disks,
+    text: []const u8,
+    on_device: ?*common.volumes.Volume,
+    partition_number: ?u32,
+) !u8 {
+    const live = on_device == null;
     var diag = common.config.Diagnostic{};
     var cfg = common.config.parse(gpa_global, text, &diag) catch |e| {
         err("dklilo: config line {d}: {s}\n", .{ diag.line, @errorName(e) });
@@ -801,13 +1220,16 @@ fn check(args: []const [:0]const u8) !u8 {
     }
     out("{d} entries, labels unique, default '{s}'\n", .{ cfg.entries.len, cfg.entries[cfg.defaultIndex()].label });
     // A mounted filesystem always looks like this; an unmounted one shouldn't.
-    if (device != null) if (default_vol.filesystem(gpa_global)) |fs| {
+    if (on_device) |v| if (v.filesystem(gpa_global)) |fs| {
         if (fs.needsRecovery()) out("warn: the configuration's filesystem was not unmounted cleanly; the loader may see older files\n", .{});
     };
 
-    if (device == null) {
+    var default_vol: *common.volumes.Volume = undefined;
+    if (on_device) |v| {
+        default_vol = v;
+    } else {
         // LABEL=, UUID= and PARTUUID= may name another disk.
-        if (usesVolumePrefix(cfg)) disks.addLocal(&set);
+        if (usesVolumePrefix(cfg)) disks.addLocal(set);
         // Only now that no more volumes are added does a pointer to one last.
         default_vol = for (set.vols.items) |*v| {
             if (v.disk == 0 and (partition_number == null or v.number == partition_number.?)) break v;
@@ -844,7 +1266,7 @@ fn check(args: []const [:0]const u8) !u8 {
             problems += 1;
         }
         if (e.kind == .chain) {
-            problems += checkChain(&set, default_vol, &disks, device == null, e.label, e.target);
+            problems += checkChain(set, default_vol, disks, live, e.label, e.target);
             continue;
         }
         var vol = default_vol;
@@ -859,8 +1281,8 @@ fn check(args: []const [:0]const u8) !u8 {
             sub = null;
             out("ok:   {s}: iso {s}\n", .{ e.label, iso });
         }
-        problems += checkFile(&set, vol, e.label, .image, e.target, sub);
-        for (e.initrds) |ir| problems += checkFile(&set, vol, e.label, .initrd, ir, sub);
+        problems += checkFile(set, vol, e.label, .image, e.target, sub);
+        for (e.initrds) |ir| problems += checkFile(set, vol, e.label, .initrd, ir, sub);
         if (e.root) |r| {
             if ((std.mem.startsWith(u8, r, "LABEL=") or std.mem.startsWith(u8, r, "UUID=")) and e.initrds.len == 0) {
                 out("warn: {s}: root={s} needs an initramfs to be resolved (PARTUUID= works without)\n", .{ e.label, r });
@@ -981,6 +1403,8 @@ const Disks = struct {
         const d = try arena_global.create(Device);
         d.* = try Device.open(path, false);
         errdefer d.close();
+        // `install-bios` has the disk open, and has read the start of it.
+        d.dropCache();
         try self.list.append(arena_global, .{ .path = try arena_global.dupe(u8, path), .device = d });
         return set.addDisk(d.blockDev());
     }
@@ -1454,6 +1878,10 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len < 2) return usage();
     const cmd = args[1];
     const rest = args[2..];
+    for ([_][]const u8{ "help", "--help", "-h" }) |asked| if (std.mem.eql(u8, cmd, asked)) {
+        out(help_text, .{});
+        return 0;
+    };
     if (std.mem.eql(u8, cmd, "check")) return check(rest);
     if (std.mem.eql(u8, cmd, "password")) return passwordCmd(rest);
     if (std.mem.eql(u8, cmd, "install-bios")) return installBios(rest);

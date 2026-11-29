@@ -382,7 +382,7 @@ Decided 2026-11-29 (`docs/decisions/verified-boot.md`):
 - Root filesystems, a live ISO's squashfs and the rest of an `iso =` file are
   not covered. `other =` programs are verified by the firmware only.
 
-### 5.10 Installing a custom configuration (planned, **not built**)
+### 5.10 Installing a custom configuration
 
 `install-bios` and `install-uefi` take `--config FILE`: the file is copied to
 where the loader looks (5.3). The loaders don't change.
@@ -401,6 +401,12 @@ where the loader looks (5.3). The loaders don't change.
 5. The copy is listed with the other writes, made safely (the old file stays
    unless the new one is complete), and is on disk before the loader is
    installed. `install-bios` records the partition it is on.
+6. On btrfs the loaders read the default subvolume, so a mounted subvolume
+   that isn't it is refused by rule 3.
+7. The installer drops Linux's cache of a disk before reading its
+   filesystems: a whole disk is cached apart from its partitions, and
+   `install-bios` has read from it already, so a file written just before
+   could otherwise be seen as it was.
 
 ## 6. Shared conventions
 

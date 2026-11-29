@@ -4,13 +4,15 @@ dklilo - install and check the dklilo boot loader
 
 # SYNOPSIS
 
+**dklilo help** | **--help** | **-h**
+
 **dklilo check** [*conf*] [**--device** *DEV*]
 
 **dklilo password** [**--iterations** *N*]
 
-**dklilo install-bios** *disk* [**--config-partition** *N*|**none**] [**--force**] [**--yes**]
+**dklilo install-bios** *disk* [**--config** *FILE* [**--replace-config**] | **--config-partition** *N*|**none**] [**--force**] [**--yes**]
 
-**dklilo install-uefi** *esp-dir* [**--arch** *ARCH*] [**--removable** [**--force**]] [**--loader** *FILE*] [**--replace-signed**] [**--entry-file** *FILE*] [**--device** *DEV*] [**--yes**]
+**dklilo install-uefi** *esp-dir* [**--arch** *ARCH*] [**--removable** [**--force**]] [**--config** *FILE* [**--replace-config**]] [**--loader** *FILE*] [**--replace-signed**] [**--entry-file** *FILE*] [**--device** *DEV*] [**--yes**]
 
 **dklilo config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**]
 
@@ -192,6 +194,27 @@ System Partition, list the writes first and ask for confirmation (see
 **--replace-signed**
 :   (**install-uefi**) Allow an unsigned loader to replace a signed one.
 
+**--config** *FILE*
+:   (**install-bios**, **install-uefi**) Install *FILE* as the configuration,
+    writing it where the loader looks: `/boot/dklilo.conf` of the running
+    system, which in a chroot is the system being installed, or with
+    **install-uefi --removable** `EFI/dklilo/dklilo.conf` on *esp-dir*.
+    *FILE* is first checked as by **check**, against the filesystem it will be
+    on, so the files it names have to be there. Nothing is written if the
+    check fails, or if the loader would not read the copy: it is on another
+    disk than the one being installed to, on a filesystem the loader can't
+    read or in a place the loader doesn't look (on btrfs it reads the default
+    subvolume), or another configuration takes precedence (see FILES in
+    **dklilo.conf**(5)). The configuration is on disk before the loader is
+    written. **install-bios** records its partition, so
+    **--config-partition** can't be given too. In a chroot, the directory
+    changed into has to be a mount point.
+
+**--replace-config**
+:   (with **--config**) Replace a different configuration that is already
+    there; it is kept as `dklilo.conf.old`. **--yes** and **--force** don't
+    do this. An identical file is left alone.
+
 **--config-partition** *N*|**none**
 :   (**install-bios**) Record partition *N* of *disk* as the one holding
     `dklilo.conf`, or record none.
@@ -251,7 +274,7 @@ supported. Disks may be given as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX` or any
 
 | Status | Meaning |
 |---|---|
-| 0 | Success. |
+| 0 | Success, or help was asked for. |
 | 1 | The command failed, the user declined the confirmation, or **check** found a problem. A message is written to standard error. |
 | 2 | Invalid command-line usage; the usage summary is written to standard error. |
 
