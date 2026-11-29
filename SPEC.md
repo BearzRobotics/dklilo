@@ -73,9 +73,9 @@ other   = windows                # finds Windows automatically
 These are explicitly out of scope. Adding any of them requires changing this
 spec first.
 
-- **Secure Boot through Microsoft's keys, shim or MOK**, and verifying the
-  configuration, command line or initramfs. (Secure Boot with the user's own
-  keys is supported, see 5.8.)
+- **Secure Boot through Microsoft's keys, shim or MOK.** (Secure Boot with the
+  user's own keys is supported, see 5.8; verifying the configuration, boot
+  options and initramfs is planned, see 5.9.)
 - **Graphical menus, themes, fonts, mouse support.**
 - **Encrypted `/boot`** (LUKS) and `/boot` on **LVM or software RAID**. The
   kernel and initramfs must be on a plain partition.
@@ -349,7 +349,58 @@ firmware verifies them in `LoadImage`. User guide and limits:
 6. `install-uefi` and `mkiso-images` accept a signed loader (`--loader`);
    `efi-loader` writes the built-in one out for signing.
 7. The documentation says that the configuration, command line and initramfs
-   are not protected.
+   are not protected (until 5.9 is built).
+8. Both arrangements of keys work: a `db` holding the signing certificate, and
+   a `db` holding only a certificate authority that issued it.
+
+### 5.9 Verified boot settings (planned, **not built**)
+
+With Secure Boot on, changing files on a disk must not get around the menu's
+protection. How is proposed in `docs/decisions/verified-boot.md`.
+
+1. The configuration and every boot option it gives (kernel, command line,
+   initramfs list, chainload target, password) are used only if verified
+   against a key the firmware trusts. A changed or unverified one is refused
+   and nothing is taken from it.
+2. Each initramfs that is handed to a kernel is exactly what was signed. A
+   changed, missing, added or reordered one is refused. What is checked is the
+   copy in memory that the kernel receives.
+3. Removing the protection's own files doesn't turn it off.
+4. Both key arrangements of 5.8 item 8 work, and the firmware's `dbx` can
+   revoke a signing key.
+5. dklilo needs no private key at boot or in `check`.
+
+Decided 2026-11-29 (`docs/decisions/verified-boot.md`):
+
+- What is signed is a **settings image**: the configuration and the hashes of
+  the initramfs files it names, in an EFI program the firmware verifies. An
+  entry needs no initramfs; one that names none gets none.
+- Protection is **chosen when the loader is signed**.
+- The first version does **not** refuse older, validly signed settings.
+- Custom kernels or settings are signed with the user's own key, which their
+  firmware has to trust.
+- Root filesystems, a live ISO's squashfs and the rest of an `iso =` file are
+  not covered. `other =` programs are verified by the firmware only.
+
+### 5.10 Installing a custom configuration (planned, **not built**)
+
+`install-bios` and `install-uefi` take `--config FILE`: the file is copied to
+where the loader looks (5.3). The loaders don't change.
+
+1. The destination is `/boot/dklilo.conf` of the running system, which in a
+   chroot is the system being installed. With `install-uefi --removable` it is
+   `EFI/dklilo/dklilo.conf` on that ESP (plain paths in it then mean the ESP).
+2. Before anything is written, the file is checked as `dklilo check` does,
+   against the filesystem it will be on. A failure stops the install.
+3. It is refused if the loader would not use the copy: the destination is not
+   on the disk being installed to, or is on a filesystem the loader can't
+   read, or another configuration takes precedence over it (5.3).
+4. A different file already at the destination is replaced only with
+   `--replace-config`, and kept as `dklilo.conf.old`. `--yes` and `--force`
+   don't cover it. An identical one is left alone.
+5. The copy is listed with the other writes, made safely (the old file stays
+   unless the new one is complete), and is on disk before the loader is
+   installed. `install-bios` records the partition it is on.
 
 ## 6. Shared conventions
 
