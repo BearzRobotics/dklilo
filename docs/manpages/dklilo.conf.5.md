@@ -78,6 +78,8 @@ an ISO written to a stick).
     It also does not protect the prompt shown when there is no usable
     configuration, which includes a broken one.
 
+    **With UEFI Secure Boot on** it is different: see SECURE BOOT.
+
 ## ENTRY KEYS
 
 `image = PATH`
@@ -162,6 +164,19 @@ time.
 
 After a boot fails, or returns to the loader, the menu is shown and waits for a
 key, even if the configuration would boot without it.
+
+## SECURE BOOT
+
+With UEFI Secure Boot on, `e` (on any entry, `restricted` or not) and `m`
+need `password`, and without a `password` line they are refused. With no
+entries, the manual prompt needs the password. With no configuration, or a
+broken one, there is no prompt: dklilo returns to the firmware, so keep other
+boot media and run `dklilo check` after each change. Booting an entry as
+written needs no password.
+
+**This file is not signed or verified**, and neither are the command line and
+the initramfs. Whoever can change the file can change what boots and how, and
+can remove or replace the password. See `docs/secure-boot.md`.
 
 ## EXAMPLE
 

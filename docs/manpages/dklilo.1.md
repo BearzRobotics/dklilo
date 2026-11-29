@@ -10,11 +10,13 @@ dklilo - install and check the dklilo boot loader
 
 **dklilo install-bios** *disk* [**--config-partition** *N*|**none**] [**--force**] [**--yes**]
 
-**dklilo install-uefi** *esp-dir* [**--arch** *ARCH*] [**--removable** [**--force**]] [**--entry-file** *FILE*] [**--device** *DEV*] [**--yes**]
+**dklilo install-uefi** *esp-dir* [**--arch** *ARCH*] [**--removable** [**--force**]] [**--loader** *FILE*] [**--replace-signed**] [**--entry-file** *FILE*] [**--device** *DEV*] [**--yes**]
 
 **dklilo config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**]
 
-**dklilo mkiso-images** *dir* [**--arch** *ARCH*]
+**dklilo mkiso-images** *dir* [**--arch** *ARCH*] [**--loader** *FILE*]
+
+**dklilo efi-loader** *file* [**--arch** *ARCH*] [**--force**]
 
 **dklilo isohybrid** *iso* [**--yes**]
 
@@ -103,7 +105,7 @@ System Partition, list the writes first and ask for confirmation (see
     another system rewrote the boot code), it refuses unless **--force** is
     given.
 
-**install-uefi** *esp-dir* [**--arch** *ARCH*] [**--removable** [**--force**]] [**--entry-file** *FILE*] [**--device** *DEV*] [**--yes**]
+**install-uefi** *esp-dir* [**--arch** *ARCH*] [**--removable** [**--force**]] [**--loader** *FILE*] [**--replace-signed**] [**--entry-file** *FILE*] [**--device** *DEV*] [**--yes**]
 :   Copies the UEFI loader to the mounted EFI System Partition *esp-dir*:
     `EFI/dklilo/dklilo<ARCH>.efi` (`dkliloX64.efi`, `dkliloAA64.efi`,
     `dkliloARM.efi`, `dkliloRISCV64.efi`), or
@@ -118,6 +120,13 @@ System Partition, list the writes first and ask for confirmation (see
     FAT filesystem: otherwise the ESP is probably not mounted. The partition
     may be named by any link to it, such as one in `/dev/disk/by-id`. A
     warning is printed if its type is not EFI System Partition.
+
+    If the file to be replaced carries a signature and the new loader does
+    not, nothing is written and the status is 1, even with **--yes** or
+    **--force**: with Secure Boot on, the firmware would refuse the new
+    loader. Install a signed one with **--loader**, or give
+    **--replace-signed**. After every update of dklilo, the new loader has to
+    be signed again. The signature itself is not verified.
 
     A boot entry named "dklilo" for the same partition and loader path is
     updated; otherwise the lowest unused number is taken. If an existing boot
@@ -139,7 +148,14 @@ System Partition, list the writes first and ask for confirmation (see
 **mkiso-images** *dir* [**--arch** *ARCH*]
 :   Writes `eltorito.bin`, `efiboot.img` and `mbr.bin` into the existing
     directory *dir*: the pieces **xorriso**(1) needs for a hybrid BIOS and
-    UEFI ISO.
+    UEFI ISO. With **--loader**, `efiboot.img` holds that file, normally the
+    signed loader, instead of the built-in one. The output says whether the
+    loader is signed.
+
+**efi-loader** *file* [**--arch** *ARCH*] [**--force**]
+:   Writes the built-in, unsigned UEFI loader to *file*, to be signed (with
+    **sbsign**(1), for example) and given back with **--loader**. An existing
+    *file* is replaced only with **--force**.
 
 **isohybrid** *iso* [**--yes**]
 :   After **xorriso** has built the ISO, points stage 1 in its system area at
@@ -167,12 +183,21 @@ System Partition, list the writes first and ask for confirmation (see
 
 :   (**config**) Overwrite an existing **-o** file.
 
+:   (**efi-loader**) Overwrite an existing *file*.
+
+**--loader** *FILE*
+:   (**install-uefi**, **mkiso-images**) Use *FILE* as the UEFI loader. It must
+    be a dklilo loader for the chosen **--arch**, signed or not.
+
+**--replace-signed**
+:   (**install-uefi**) Allow an unsigned loader to replace a signed one.
+
 **--config-partition** *N*|**none**
 :   (**install-bios**) Record partition *N* of *disk* as the one holding
     `dklilo.conf`, or record none.
 
 **--arch** *ARCH*
-:   (**install-uefi**, **mkiso-images**) Which UEFI loader to install:
+:   (**install-uefi**, **mkiso-images**, **efi-loader**) Which UEFI loader to install:
     `x64` (also `x86_64`, `amd64`), `aa64` (also `aarch64`, `arm64`), `arm`
     (32-bit ARM, Thumb-2) or `riscv64`.
     Default: the architecture the **dklilo** tool itself was built for, so
@@ -295,6 +320,13 @@ Build a hybrid BIOS and UEFI ISO (kernel and `dklilo.conf` go in `tree/`):
 :   **install-uefi --removable** refused to replace another boot loader. See
     **--force**. Nothing was written.
 
+`dklilo: PATH is signed, and the loader to be installed is not.`
+:   **install-uefi** refused to take a signature away. Sign the new loader and
+    use **--loader**, or see **--replace-signed**. Nothing was written.
+
+`dklilo: FILE is not an EFI program` / `is not for ARCH` / `is not a dklilo loader`
+:   The **--loader** file can't be used. Nothing was written.
+
 `dklilo: cannot tell which partition DIR is on; pass --device /dev/...`
 :   **install-uefi** could not map the ESP to a partition. Use **--device**.
 
@@ -334,7 +366,12 @@ unsalted SHA-256 is still accepted). It guards editing the command line of
 
 booting an entry as written, the prompt shown when there is no usable
 
-configuration, or the files on disk. dklilo does not support Secure Boot.
+configuration, or the files on disk. With UEFI Secure Boot on, the loader
+requires it for all editing and manual booting (see **dklilo.conf**(5)).
+
+With Secure Boot, the firmware verifies the loader and the kernels, which you
+sign with your own key. The configuration, the command line and the initramfs
+are **not** verified. See `docs/secure-boot.md`.
 
 # COMPATIBILITY
 
@@ -354,7 +391,8 @@ been run on real hardware. Built with Zig 0.17.1.
 
 # LIMITATIONS
 
-See the non-goals in the project's README and SPEC.md: no Secure Boot, no
+See the non-goals in the project's README and SPEC.md: no Secure Boot through
+shim or Microsoft's keys, no
 
 encrypted or LVM/RAID `/boot`, no btrfs RAID0/5/6, no NTFS or XFS readers, no
 

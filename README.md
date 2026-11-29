@@ -46,6 +46,10 @@ other   = windows                # finds Windows automatically
 - **Hybrid ISO and loopback ISO boot:** boots from DVD or USB on both
   firmware types, or boots an ISO file stored on another filesystem
   (`iso = /isos/rescue.iso`).
+- **Secure Boot with your own keys** on UEFI: sign the loader and your
+  kernels. With it on, nothing can be typed at the menu without the password.
+  It verifies programs only, **not** the configuration, command line or
+  initramfs; see [docs/secure-boot.md](docs/secure-boot.md).
 - **Installer** that shows what it will write before it writes to a disk or
   an ESP, and refuses to overwrite a boot loader or data it doesn't
   recognise.
@@ -55,7 +59,7 @@ other   = windows                # finds Windows automatically
 
 ### Non-goals (v1)
 
-Secure Boot, graphical menus, encrypted `/boot` (LUKS), `/boot` on LVM or
+Secure Boot through Microsoft's keys or shim, graphical menus, encrypted `/boot` (LUKS), `/boot` on LVM or
 software RAID, btrfs RAID0/5/6, NTFS/XFS readers, network boot, Multiboot,
 32-bit x86 kernels, and BIOS on anything but x86. See [SPEC.md](SPEC.md) section 2.
 
@@ -65,7 +69,26 @@ software RAID, btrfs RAID0/5/6, NTFS/XFS readers, network boot, Multiboot,
   sectors. A kernel's protected-mode part may be up to 29 MiB. Stage 2 needs
   about 480 free sectors before the first partition (the usual 1 MiB gap is
   plenty) or, on GPT, a BIOS boot partition at least that big.
-- **UEFI:** Secure Boot off.
+- **UEFI:** Secure Boot off, or the loader and kernels signed with a key the
+  firmware trusts ([docs/secure-boot.md](docs/secure-boot.md)).
+
+## Upgrading from 0.0.5
+
+Install the new `dklilo`, then run the same `install-bios` or `install-uefi`
+command again. New in 0.0.6:
+
+- **UEFI disk reads** are made in pieces of at most 1 MiB and tried up to 4
+  times. A failed read, `LoadImage` or `StartImage` is printed with the
+  firmware's own status. If a boot fails, note those lines.
+- **Secure Boot** with your own keys
+  ([docs/secure-boot.md](docs/secure-boot.md)). With it on, editing and
+  booting by hand need the `password`, and **a missing or broken
+  `dklilo.conf` gives no manual prompt**, so keep other boot media.
+- `install-uefi` **stops instead of replacing a signed loader with an
+  unsigned one**, also with `--yes`, unless given `--replace-signed`. This
+  includes scripts and installers that run it again over a signed loader.
+- New: `dklilo efi-loader`, and `--loader` for `install-uefi` and
+  `mkiso-images`.
 
 ## Upgrading from 0.0.4
 
@@ -130,6 +153,11 @@ dklilo install-bios /dev/sda
 dklilo install-uefi /boot/efi
 dklilo install-uefi /mnt/usb --removable     # \EFI\BOOT\BOOTX64.EFI, for USB sticks
 dklilo install-uefi /boot/efi --arch aa64    # also arm, riscv64; default: the tool's own architecture
+
+# UEFI with Secure Boot: export the loader, sign it, install the signed one
+dklilo efi-loader dkliloX64.efi
+sbsign --key db.key --cert db.crt --output dkliloX64.signed.efi dkliloX64.efi
+dklilo install-uefi /boot/efi --loader dkliloX64.signed.efi
 ```
 
 Disks can be named as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX`, or any
@@ -142,6 +170,7 @@ Disks can be named as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX`, or any
 | `dklilo password` | Prints a `password =` line with a salted hash. |
 | `dklilo install-bios <disk>` | Installs the BIOS loader. |
 | `dklilo install-uefi <esp>` | Installs the UEFI loader and boot entry. |
+| `dklilo efi-loader <file>` | Writes the built-in UEFI loader to a file, for signing. |
 | `dklilo mkiso-images <dir>` | Writes `eltorito.bin`, `efiboot.img` and `mbr.bin` for building a hybrid ISO. |
 | `dklilo isohybrid <iso>` | Points a hybrid ISO's stage 1 at its stage 2. |
 
@@ -177,7 +206,9 @@ dklilo isohybrid live.iso
 
 The kernel stays in the ISO 9660 part. `efiboot.img` only needs to hold
 `\EFI\BOOT\BOOTX64.EFI`, because dklilo reads the ISO directly. A working
-reference is `tests/qemu/l7-iso.sh`.
+reference is `tests/qemu/l7-iso.sh`. For Secure Boot, pass `mkiso-images` a
+signed loader with `--loader` and sign the kernel
+([docs/secure-boot.md](docs/secure-boot.md#live-iso)).
 
 ## Testing
 
@@ -190,7 +221,7 @@ Unit tests run against disk images created by the real `mkfs.ext4`,
 SeaBIOS and OVMF (and AAVMF and RISC-V edk2) or drive the `dklilo` tool on
 disk images; none of them touches a real disk. Between them they use
 `qemu-system-x86_64` (also `-aarch64` and `-riscv64`), the matching firmware,
-`xorriso`, `mtools`, `sfdisk`, `sgdisk`, `debugfs`, `python3` and GNU `as`.
+`sbsign`, `openssl`, `xorriso`, `mtools`, `sfdisk`, `sgdisk`, `debugfs`, `python3` and GNU `as`.
 Many use fake kernels. The Linux boot tests need a distribution kernel at
 `$DKLILO_KERNEL` (default `~/.cache/dklilo/vmlinuz`), and
 `$DKLILO_KERNEL_AA64` and `$DKLILO_KERNEL_RISCV64` for the other
@@ -203,6 +234,8 @@ by hand against a real Windows VM.
 
 - [SPEC.md](SPEC.md): goals, architecture, behaviour, milestones and
   implementation notes.
+- [docs/secure-boot.md](docs/secure-boot.md): signing, what changes with
+  Secure Boot on, and what it does not protect.
 - [docs/boot-flow.md](docs/boot-flow.md): both boot paths from power-on to the
   kernel.
 - [docs/manpages/dklilo.conf.5.md](docs/manpages/dklilo.conf.5.md): configuration reference.
@@ -220,8 +253,9 @@ by hand against a real Windows VM.
 Pre-release. The milestones through the ISO and loopback-ISO work are
 implemented (see SPEC.md section 9), and the known defects are listed in
 [docs/bugs](docs/bugs/README.md). Each release is meant to be booted on at
-least one BIOS-only and one UEFI machine before it is tagged. dklilo isn't
-signed, so Secure Boot must be off.
+least one BIOS-only and one UEFI machine before it is tagged. Releases are
+not signed: for Secure Boot you sign dklilo yourself. That has been tested
+only under QEMU with OVMF.
 
 ## AI-assisted development
 

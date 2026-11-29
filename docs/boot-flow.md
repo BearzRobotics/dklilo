@@ -84,12 +84,19 @@ same stage 2 copy inside the ISO.
    (docs/zig-uefi-targets.md explains why).
 2. **Disks.** dklilo asks the firmware for every `BlockIo` handle that is a
    whole disk and reads those with its own partition and filesystem code.
-   The firmware's partition handles are ignored. Which disk it started from
+   `ReadBlocks` is asked for at most 1 MiB at a time (256 KiB through the
+   bounce buffer, for a buffer the device can't take). A failed piece is tried
+   up to 4 times, waiting 0.1, 0.5 and 1 s between, unless the status says
+   that the request or medium is wrong. Every failed attempt is printed with
+   the disk, sectors and the firmware's status
+   (`src/common/firmwareread.zig`). If any failed, the count and the last one
+   are shown again, for 5 s, before a kernel is started. The firmware's partition handles are ignored. Which disk it started from
    is found by comparing device paths.
 3. **Configuration and menu** work exactly as on BIOS. The firmware console
    already includes serial.
 4. **Linux** is started as an EFI application: the kernel file is read into
-   memory, `LoadImage` is given the buffer, the command line becomes the
+   memory, `LoadImage` is given the buffer with a device path of dklilo's own
+   (needed for Secure Boot, docs/decisions/secure-boot.md), the command line becomes the
    image's load options (UTF-16), and the initramfs is offered through a
    `LoadFile2` protocol installed on a handle whose device path carries the
    `LINUX_EFI_INITRD_MEDIA_GUID`. This is the interface kernels since 5.8 use;
@@ -100,6 +107,11 @@ same stage 2 copy inside the ISO.
    the firmware exposes, and started with `LoadImage` from its *device
    path* (not from memory), because boot managers locate their own volume
    from it.
+
+6. **Secure Boot.** When the `SecureBoot` variable says it is on, the
+   firmware verifies each image inside `LoadImage`, and the menu and manual
+   prompt are locked as docs/secure-boot.md describes. A failed `LoadImage`
+   or `StartImage` is reported with the firmware's status.
 
 ## When something is wrong
 

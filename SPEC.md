@@ -73,9 +73,9 @@ other   = windows                # finds Windows automatically
 These are explicitly out of scope. Adding any of them requires changing this
 spec first.
 
-- **Secure Boot.** dklilo isn't signed, so machines with Secure Boot on must
-  turn it off. (A Windows install on such a machine still boots normally from
-  its own boot manager.)
+- **Secure Boot through Microsoft's keys, shim or MOK**, and verifying the
+  configuration, command line or initramfs. (Secure Boot with the user's own
+  keys is supported, see 5.8.)
 - **Graphical menus, themes, fonts, mouse support.**
 - **Encrypted `/boot`** (LUKS) and `/boot` on **LVM or software RAID**. The
   kernel and initramfs must be on a plain partition.
@@ -233,6 +233,7 @@ has no `initrd`. `PARTUUID=` works without one.
   GPT partition GUID, or MBR disk signature plus partition number. Stage 2
   looks there; if that fails, it searches every partition on the boot disk
   for `/boot/dklilo.conf` and then `/dklilo.conf`.
+- With Secure Boot on, the manual prompt is restricted (5.8).
 - **UEFI:** first `\EFI\dklilo\dklilo.conf` on any FAT volume of the boot
   disk, then `/boot/dklilo.conf` and `/dklilo.conf` on every volume of it,
   then the same on other disks.
@@ -301,6 +302,7 @@ All readers are read-only and never write to the disk.
 | `dklilo install-bios <disk>` | Writes stage 1 to the MBR (keeping the partition table and disk signature) and stage 2 to the post-MBR gap or the GPT BIOS boot partition, and records the configuration's partition (5.3; `--config-partition`). |
 | `dklilo install-uefi <esp>` | Copies `dkliloX64.efi` to `\EFI\dklilo\` and creates a boot entry by writing the `Boot####` and `BootOrder` variables through `/sys/firmware/efi/efivars`. `--removable` installs to `\EFI\BOOT\BOOTX64.EFI` instead, for USB sticks. |
 | `dklilo config [-o FILE]` | Writes a first `dklilo.conf` from `/boot` (kernels paired with initramfs files), the root `PARTUUID`, btrfs subvolume (`subvol=`, `rootflags=`) and Windows detection. Refuses to overwrite without `--force`. |
+| `dklilo efi-loader <file>` | Writes the built-in UEFI loader to a file, to be signed (5.8). |
 | `dklilo mkiso-images <dir>` | Writes `eltorito.bin` and a FAT EFI image into a directory, ready for `xorriso` to build a hybrid ISO. |
 | `dklilo isohybrid <iso>` | Points stage 1 of a hybrid ISO at the stage 2 inside it. Asks first when given a disk. |
 
@@ -328,6 +330,26 @@ All readers are read-only and never write to the disk.
 - A boot variable that exists but can't be read stops `install-uefi` before
   any variable is written. A `dklilo` boot entry is reused only for the same
   partition and loader path.
+
+### 5.8 Secure Boot (UEFI)
+
+The user signs dklilo and each kernel with a key in the firmware's `db`; the
+firmware verifies them in `LoadImage`. User guide and limits:
+`docs/secure-boot.md`; reasons: `docs/decisions/secure-boot.md`.
+
+1. Every build of the x64, AA64 and RISC-V 64 loaders can be signed by
+   `sbsign`. (The 32-bit ARM one can't with `sbsigntool` 0.9.4.)
+2. Secure Boot counts as on unless the `SecureBoot` variable is 0 or absent.
+3. A refused image is reported with the firmware's status and what to do.
+   There is no way to start it from dklilo.
+4. While on, editing a command line and booting by hand need the password.
+   With no `password`, or no usable configuration, they are not available.
+5. `install-uefi` replaces a signed loader with an unsigned one only with
+   `--replace-signed`.
+6. `install-uefi` and `mkiso-images` accept a signed loader (`--loader`);
+   `efi-loader` writes the built-in one out for signing.
+7. The documentation says that the configuration, command line and initramfs
+   are not protected.
 
 ## 6. Shared conventions
 
@@ -360,6 +382,7 @@ src/
   common/
     blockdev.zig  devio.zig  part.zig  volumes.zig  bootrecord.zig
     config.zig  menu.zig  console.zig  linux/
+    firmwareread.zig  secureboot.zig
   bios/
     stage1.zig        MBR code (.code16 asm)
     cdstub.zig        El Torito boot sector
@@ -370,7 +393,7 @@ src/
     main.zig
   installer/
     main.zig  plan.zig  genconfig.zig  bootvars.zig  blockinfo.zig
-    mounts.zig  safefile.zig  arch.zig  fat12.zig
+    mounts.zig  safefile.zig  arch.zig  fat12.zig  pe.zig
 tests/
   images/           scripts that build test disk images with mkfs tools
   qemu/             boot tests under SeaBIOS and OVMF
