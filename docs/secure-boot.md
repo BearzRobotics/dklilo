@@ -67,6 +67,33 @@ openssl x509 -in db.crt -outform DER -out db.cer   # the form firmware setups ta
 Whoever has `db.key` can sign anything your machine will boot. Keep it off the
 machine if you can, and never on the ESP or a live image.
 
+#### Or: a certificate authority and a separate signing key
+
+The firmware can instead be given only a certificate authority (CA). Files are
+signed with another key, whose certificate the CA issued and the firmware never
+sees. The CA's private key can then stay offline, and a new signing key needs
+no change to the firmware.
+
+```sh
+openssl req -new -x509 -newkey rsa:2048 -nodes -days 3650 -sha256 \
+    -subj "/CN=my boot CA/" -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign" -keyout ca.key -out ca.crt
+openssl req -new -newkey rsa:2048 -nodes -subj "/CN=my boot signer/" \
+    -keyout signer.key -out signer.csr
+printf '%s\n' 'basicConstraints=critical,CA:FALSE' \
+    'keyUsage=critical,digitalSignature' 'extendedKeyUsage=codeSigning' > signer.ext
+openssl x509 -req -in signer.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+    -days 730 -sha256 -extfile signer.ext -out signer.crt
+openssl x509 -in ca.crt -outform DER -out ca.cer
+```
+
+Enrol **`ca.cer` only**, and wherever the steps below say `db.key` and
+`db.crt`, use `signer.key` and `signer.crt`. Tested under OVMF
+(`tests/qemu/l13-secureboot-ca.sh`), with a signing certificate issued directly
+by the CA; with an intermediate between them it has not been tried. What other
+firmware does with an expired signing certificate has not been looked into.
+Revoking a signing key means adding it to `dbx`; that has not been tested.
+
 ### 2. Enrol the certificate in the firmware
 
 The firmware's `db` has to hold your certificate. How to do that differs from

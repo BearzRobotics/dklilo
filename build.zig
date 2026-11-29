@@ -281,6 +281,17 @@ pub fn build(b: *std.Build) void {
     });
     dev_step.dependOn(&b.addInstallArtifact(fake_bootmgr, .{}).step);
 
+    // Puts a test's own Secure Boot keys into a firmware (tests/fake).
+    const enroll = b.addExecutable(.{
+        .name = "enroll-keys",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/fake/enroll.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .uefi, .abi = .msvc }),
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    dev_step.dependOn(&b.addInstallArtifact(enroll, .{}).step);
+
     // PID 1 for the Linux boot tests (tests/initramfs).
     const init = b.addExecutable(.{
         .name = "init",
