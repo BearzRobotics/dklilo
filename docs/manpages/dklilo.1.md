@@ -441,5 +441,5 @@ Source code and issue tracker: <https://github.com/BearzRobotics/dklilo>
 
 # VERSION
 
-This manual describes dklilo version 0.0.6-rc.1.
+This manual describes dklilo version 0.0.6-rc.2.
 

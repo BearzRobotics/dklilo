@@ -93,13 +93,12 @@ command again. New in 0.0.6:
 - New: `dklilo efi-loader`, and `--loader` for `install-uefi` and
   `mkiso-images`.
 - The command-line editor has a screen of its own and wraps long lines, and
-  a command line may be 2047 bytes (it was 1024). (Not in 0.0.6-rc.1.)
+  a command line may be 2047 bytes (it was 1024).
 - `install-bios` and `install-uefi` take **`--config FILE`**, which checks
   your own configuration and writes it where the loader looks. A different
   one already there is replaced only with `--replace-config`, and kept as
-  `dklilo.conf.old`. (Not in 0.0.6-rc.1.)
-- `dklilo help` (or `--help`) describes every command and option. (Not in
-  0.0.6-rc.1.)
+  `dklilo.conf.old`.
+- `dklilo help` (or `--help`) describes every command and option.
 
 ## Upgrading from 0.0.4
 

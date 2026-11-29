@@ -1,6 +1,6 @@
 #!/bin/sh
 # L7: UEFI boots from a CD and from USB, over and over, with an initramfs large
-# enough to be read in many pieces; every byte of it must arrive. Then the
+# enough to be read in many sectors; every byte of it must arrive. Then the
 # disk is made to fail, and dklilo must try again and say what the firmware
 # said.
 #

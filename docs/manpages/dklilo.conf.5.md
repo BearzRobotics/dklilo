@@ -205,4 +205,4 @@ can remove or replace the password. See `docs/secure-boot.md`.
 `dklilo`(1). `dklilo config` writes a first configuration, and `dklilo check` verifies a configuration with the same code the loader uses:
 every `image` and `initrd` must exist, labels must be unique.
 
-This page describes dklilo version 0.0.6-rc.1.
+This page describes dklilo version 0.0.6-rc.2.
