@@ -984,10 +984,16 @@ test "fat: a directory whose cluster chain loops is corrupt, not a hang" {
         defer gpa.free(img);
         var d = disk(img);
         var bd = d.blockDev();
+        const cluster = blk: {
+            var before = try fat.Fs.open(gpa, devio.fromRegion(&bd, bd.whole()));
+            defer before.deinit();
+            break :blk (try before.lookup("/boot/sub/deeper")).cluster;
+        };
+        FatLayout.of(img).loop(img, cluster, wide);
+        // Opened afresh: a reader that had looked already may hold the old
+        // FAT sector, depending on where the fixture put the directory.
         var fs = try fat.Fs.open(gpa, devio.fromRegion(&bd, bd.whole()));
         defer fs.deinit();
-        const dir = try fs.lookup("/boot/sub/deeper");
-        FatLayout.of(img).loop(img, dir.cluster, wide);
         try std.testing.expectError(error.Corrupt, fs.lookup("/boot/sub/deeper/absent"));
     }
 }
