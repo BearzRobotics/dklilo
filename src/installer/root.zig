@@ -7,6 +7,7 @@ pub const bootvars = @import("bootvars.zig");
 pub const blockinfo = @import("blockinfo.zig");
 pub const mounts = @import("mounts.zig");
 pub const safefile = @import("safefile.zig");
+pub const pe = @import("pe.zig");
 test {
     _ = plan;
     _ = fat12;
@@ -16,4 +17,5 @@ test {
     _ = blockinfo;
     _ = mounts;
     _ = safefile;
+    _ = pe;
 }

@@ -21,6 +21,16 @@ pub const Arch = enum {
             .riscv64 => "RISCV64",
         };
     }
+
+    /// The PE machine type of this architecture's loader.
+    pub fn peMachine(self: Arch) u16 {
+        return switch (self) {
+            .x64 => 0x8664,
+            .aa64 => 0xAA64,
+            .arm => 0x01C4, // Thumb-2
+            .riscv64 => 0x5064,
+        };
+    }
 };
 
 pub const all = [_]Arch{ .x64, .aa64, .arm };

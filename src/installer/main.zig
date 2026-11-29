@@ -3,9 +3,10 @@
 //!   dklilo check [conf] [--device DEV]
 //!   dklilo password [--iterations N]
 //!   dklilo install-bios <disk> [--config-partition N|none] [--force] [--yes]
-//!   dklilo install-uefi <esp-dir> [--removable [--force]] [--entry-file F] [--device DEV] [--yes]
+//!   dklilo install-uefi <esp-dir> [--removable [--force]] [--loader FILE] [--replace-signed] [--entry-file F] [--device DEV] [--yes]
 //!   dklilo config [--boot DIR] [-o FILE] [--force] [--root DEV] [--append STR] [--no-windows]
-//!   dklilo mkiso-images <dir>
+//!   dklilo mkiso-images <dir> [--loader FILE]
+//!   dklilo efi-loader <file> [--arch ARCH] [--force]
 //!   dklilo isohybrid <iso> [--yes]
 //!
 //! Every disk write is listed first and needs --yes or a typed confirmation.
@@ -19,6 +20,7 @@ const bootvars = @import("bootvars.zig");
 const blockinfo = @import("blockinfo.zig");
 const mounts = @import("mounts.zig");
 const safefile = @import("safefile.zig");
+const pe = @import("pe.zig");
 const arch_mod = @import("arch.zig");
 const Arch = arch_mod.Arch;
 
@@ -79,9 +81,11 @@ fn usage() u8 {
         \\  dklilo check [conf] [--device DEV]
         \\  dklilo password [--iterations N]
         \\  dklilo install-bios <disk> [--config-partition N|none] [--force] [--yes]
-        \\  dklilo install-uefi <esp-dir> [--arch ARCH] [--removable [--force]] [--entry-file FILE] [--device DEV] [--yes]
+        \\  dklilo install-uefi <esp-dir> [--arch ARCH] [--removable [--force]] [--loader FILE] [--replace-signed]
+        \\                     [--entry-file FILE] [--device DEV] [--yes]
         \\  dklilo config [--boot DIR] [-o FILE] [--force] [--root DEV] [--append STR] [--no-windows]
-        \\  dklilo mkiso-images <dir> [--arch ARCH]
+        \\  dklilo mkiso-images <dir> [--arch ARCH] [--loader FILE]
+        \\  dklilo efi-loader <file> [--arch ARCH] [--force]
         \\  dklilo isohybrid <iso> [--yes]
         \\
     , .{});
@@ -446,15 +450,56 @@ fn canonical(path: []const u8) []const u8 {
     return arena_global.dupe(u8, buf[0..n]) catch path;
 }
 
+/// Far larger than our loaders, signed or not.
+const max_loader = 16 << 20;
+/// Enough of a PE file for all its headers.
+const pe_head = 4096;
+
+const Existing = struct { kind: enum { none, dklilo, foreign }, signed: bool = false };
+
 /// What is at `path`, where a loader is about to be written.
-fn existingLoader(path: []const u8) !enum { none, dklilo, foreign } {
-    const data = Io.Dir.cwd().readFileAlloc(io_global, path, gpa_global, .limited(16 << 20)) catch |e| switch (e) {
-        error.FileNotFound => return .none,
-        error.StreamTooLong => return .foreign, // far larger than our loaders
+fn existingLoader(path: []const u8) !Existing {
+    var file = Io.Dir.cwd().openFile(io_global, path, .{}) catch |e| switch (e) {
+        error.FileNotFound => return .{ .kind = .none },
         else => return e,
     };
+    defer file.close(io_global);
+    const len = try file.length(io_global);
+    // A large file (a unified kernel image, say) may be signed too.
+    var head: [pe_head]u8 = undefined;
+    const n = try file.readPositionalAll(io_global, &head, 0);
+    const signed = if (pe.inspect(head[0..n], len)) |info| info.signed else false;
+    if (len > max_loader) return .{ .kind = .foreign, .signed = signed };
+    const data = try gpa_global.alloc(u8, @intCast(len));
     defer gpa_global.free(data);
-    return if (plan.isDkliloLoader(data)) .dklilo else .foreign;
+    if (try file.readPositionalAll(io_global, data, 0) != data.len) return error.ShortRead;
+    return .{ .kind = if (plan.isDkliloLoader(data)) .dklilo else .foreign, .signed = signed };
+}
+
+const Loader = struct { data: []const u8, signed: bool };
+
+/// The UEFI loader to put in place: the one built into this program, or the
+/// file given with `--loader` (normally that one, signed). Null if the file
+/// can't be used (reported).
+fn chooseLoader(path: ?[]const u8, arch: Arch) ?Loader {
+    const file = path orelse return .{ .data = efiImage(arch), .signed = false };
+    const data = Io.Dir.cwd().readFileAlloc(io_global, file, arena_global, .limited(max_loader)) catch |e| {
+        err("dklilo: cannot read {s}: {s}\n", .{ file, @errorName(e) });
+        return null;
+    };
+    const info = pe.inspect(data, data.len) orelse {
+        err("dklilo: {s} is not an EFI program\n", .{file});
+        return null;
+    };
+    if (info.machine != arch.peMachine()) {
+        err("dklilo: {s} is not for {s} (see --arch)\n", .{ file, arch.tag() });
+        return null;
+    }
+    if (!plan.isDkliloLoader(data)) {
+        err("dklilo: {s} is not a dklilo loader\n", .{file});
+        return null;
+    }
+    return .{ .data = data, .signed = info.signed };
 }
 
 fn installUefi(args: []const [:0]const u8) !u8 {
@@ -463,6 +508,8 @@ fn installUefi(args: []const [:0]const u8) !u8 {
     var force = false;
     var yes = false;
     var entry_file: ?[]const u8 = null;
+    var loader_file: ?[]const u8 = null;
+    var replace_signed = false;
     var device: ?[]const u8 = null;
     var arch = arch_mod.native();
     var i: usize = 0;
@@ -477,6 +524,11 @@ fn installUefi(args: []const [:0]const u8) !u8 {
             force = true;
         } else if (std.mem.eql(u8, a, "--yes")) {
             yes = true;
+        } else if (std.mem.eql(u8, a, "--loader") and i + 1 < args.len) {
+            i += 1;
+            loader_file = args[i];
+        } else if (std.mem.eql(u8, a, "--replace-signed")) {
+            replace_signed = true;
         } else if (std.mem.eql(u8, a, "--entry-file") and i + 1 < args.len) {
             i += 1;
             entry_file = args[i];
@@ -492,7 +544,7 @@ fn installUefi(args: []const [:0]const u8) !u8 {
     }
     const esp_dir = esp orelse return usage();
 
-    const efi_image = efiImage(arch);
+    const loader = chooseLoader(loader_file, arch) orelse return 1;
     var name_buf: [64]u8 = undefined;
     var rel_buf: [96]u8 = undefined;
     const installed = arch_mod.installedName(&name_buf, arch);
@@ -501,16 +553,16 @@ fn installUefi(args: []const [:0]const u8) !u8 {
     else
         std.fmt.bufPrint(&rel_buf, "EFI/dklilo/{s}", .{installed}) catch unreachable;
 
+    var replacing: []const u8 = "";
+    const full = try std.fs.path.join(arena_global, &.{ esp_dir, target_rel });
+    const old = existingLoader(full) catch |e| {
+        err("dklilo: cannot read the existing {s}: {s}\n", .{ full, @errorName(e) });
+        return 1;
+    };
     // The fallback path is shared: whatever else boots this medium may be
     // there. (EFI/dklilo/ is our own directory.)
-    var replacing: []const u8 = "";
     if (removable) {
-        const full = try std.fs.path.join(gpa_global, &.{ esp_dir, target_rel });
-        defer gpa_global.free(full);
-        switch (existingLoader(full) catch |e| {
-            err("dklilo: cannot read the existing {s}: {s}\n", .{ full, @errorName(e) });
-            return 1;
-        }) {
+        switch (old.kind) {
             .none => {},
             .dklilo => replacing = "  replacing the dklilo loader that is there\n",
             .foreign => if (force) {
@@ -520,6 +572,27 @@ fn installUefi(args: []const [:0]const u8) !u8 {
                 return 1;
             },
         }
+    }
+    // An unsigned loader in place of a signed one stops a machine with Secure
+    // Boot from starting. `--yes` and `--force` don't cover it, so that an
+    // update run by a script can't do this unnoticed.
+    var losing_signature: []const u8 = "";
+    if (old.signed and !loader.signed) {
+        if (!replace_signed) {
+            err(
+                \\dklilo: {s} is signed, and the loader to be installed is not.
+                \\  With Secure Boot on, the firmware would refuse it. Nothing was written.
+                \\  Sign the new loader and install that:
+                \\    dklilo efi-loader --arch {s} unsigned.efi
+                \\    sbsign --key db.key --cert db.crt --output signed.efi unsigned.efi
+                \\    (repeat this command with --loader signed.efi)
+                \\  or, to install the unsigned loader anyway, repeat it with --replace-signed.
+                \\
+            , .{ full, arch.tag() });
+            return 1;
+        }
+        losing_signature = "  WARNING: a signed loader is replaced by an unsigned one (--replace-signed);\n" ++
+            "           with Secure Boot on, the firmware will refuse it\n";
     }
 
     // The boot entry (not needed for removable media).
@@ -576,7 +649,10 @@ fn installUefi(args: []const [:0]const u8) !u8 {
         load_option = plan.buildLoadOption(&load_option_buf, "dklilo", pi, loader_path);
         entry_note = try std.fmt.allocPrint(arena_global, "  boot entry: partition {d} of {s}, {s}\n{s}", .{ pi.number, sp.disk, loader_path, entry_note });
     }
-    out("Installing the {s} UEFI boot loader into {s}:\n  copy {d} bytes to {s}/{s}\n{s}{s}", .{ arch.tag(), esp_dir, efi_image.len, esp_dir, target_rel, replacing, entry_note });
+    const signature: []const u8 = if (loader.signed) "signed" else "unsigned";
+    out("Installing the {s} UEFI boot loader into {s}:\n  copy {d} bytes ({s}) to {s}/{s}\n{s}{s}{s}", .{
+        arch.tag(), esp_dir, loader.data.len, signature, esp_dir, target_rel, replacing, losing_signature, entry_note,
+    });
     if (load_option != null) {
         if (entry_file) |f| out("  write the EFI_LOAD_OPTION to {s}\n", .{f}) else out("  create a Boot#### variable and put it first in BootOrder (efivarfs)\n", .{});
     }
@@ -592,7 +668,7 @@ fn installUefi(args: []const [:0]const u8) !u8 {
         return 1;
     };
     defer dir.close(io_global);
-    writeLoader(dir, target_rel, efi_image) catch |e| {
+    writeLoader(dir, target_rel, loader.data) catch |e| {
         err("dklilo: cannot write {s}/{s}: {s}\n  A loader that was there before is unchanged.\n", .{ esp_dir, target_rel, @errorName(e) });
         return 1;
     };
@@ -1212,10 +1288,12 @@ const cd_sector = 2048;
 
 /// Writes the three files `xorriso` needs to build a bootable hybrid ISO:
 ///   eltorito.bin  El Torito BIOS image: a boot sector, then stage 2
-///   efiboot.img   FAT image holding \EFI\BOOT\BOOT<arch>.EFI
+///   efiboot.img   FAT image holding \EFI\BOOT\BOOT<arch>.EFI (the built-in
+///                 loader, or the signed one given with --loader)
 ///   mbr.bin       stage 1 as the 440-byte MBR code of the hybrid ISO
 fn mkisoImages(args: []const [:0]const u8) !u8 {
     var dir_arg: ?[]const u8 = null;
+    var loader_file: ?[]const u8 = null;
     var arch = arch_mod.native();
     var k: usize = 0;
     while (k < args.len) : (k += 1) {
@@ -1223,9 +1301,14 @@ fn mkisoImages(args: []const [:0]const u8) !u8 {
         if (std.mem.eql(u8, a, "--arch") and k + 1 < args.len) {
             k += 1;
             arch = parseArch(args[k]) orelse return 2;
+        } else if (std.mem.eql(u8, a, "--loader") and k + 1 < args.len) {
+            k += 1;
+            loader_file = args[k];
         } else if (dir_arg == null and !isOption(a)) dir_arg = a else return usage();
     }
     const dir_path = dir_arg orelse return usage();
+    // Before anything is written: a loader that can't be used stops it all.
+    const loader = chooseLoader(loader_file, arch) orelse return 1;
     var dir = Io.Dir.cwd().openDir(io_global, dir_path, .{}) catch |e| {
         err("dklilo: cannot open {s}: {s}\n", .{ dir_path, @errorName(e) });
         return 1;
@@ -1244,7 +1327,7 @@ fn mkisoImages(args: []const [:0]const u8) !u8 {
     try dir.writeFile(io_global, .{ .sub_path = "eltorito.bin", .data = el });
 
     var fb_buf: [64]u8 = undefined;
-    const efi = fat12.buildEfiImage(gpa_global, efiImage(arch), arch_mod.fallbackName(&fb_buf, arch)) catch |e| {
+    const efi = fat12.buildEfiImage(gpa_global, loader.data, arch_mod.fallbackName(&fb_buf, arch)) catch |e| {
         err("dklilo: cannot build the EFI image: {s}\n", .{@errorName(e)});
         return 1;
     };
@@ -1252,6 +1335,35 @@ fn mkisoImages(args: []const [:0]const u8) !u8 {
     try dir.writeFile(io_global, .{ .sub_path = "efiboot.img", .data = efi });
     try dir.writeFile(io_global, .{ .sub_path = "mbr.bin", .data = stage1_image[0..plan.mbr_code_size] });
     out("wrote eltorito.bin ({d} bytes), efiboot.img ({d} bytes), mbr.bin ({d} bytes) in {s}\n", .{ el.len, efi.len, plan.mbr_code_size, dir_path });
+    out("the UEFI loader in efiboot.img is {s}\n", .{
+        if (loader.signed) "signed" else "unsigned (Secure Boot will refuse it; see --loader)",
+    });
+    return 0;
+}
+
+/// Writes the built-in UEFI loader to a file, to be signed.
+fn efiLoader(args: []const [:0]const u8) !u8 {
+    var file: ?[]const u8 = null;
+    var arch = arch_mod.native();
+    var force = false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a: []const u8 = args[i];
+        if (std.mem.eql(u8, a, "--arch") and i + 1 < args.len) {
+            i += 1;
+            arch = parseArch(args[i]) orelse return 2;
+        } else if (std.mem.eql(u8, a, "--force")) {
+            force = true;
+        } else if (file == null and !isOption(a)) file = a else return usage();
+    }
+    const path = file orelse return usage();
+    safefile.write(io_global, Io.Dir.cwd(), path, efiImage(arch), force) catch |e| {
+        if (e == error.PathAlreadyExists) {
+            err("dklilo: {s} exists; use --force to overwrite it\n", .{path});
+        } else err("dklilo: cannot write {s}: {s}\n", .{ path, @errorName(e) });
+        return 1;
+    };
+    out("wrote the unsigned {s} UEFI loader to {s}\n", .{ arch.tag(), path });
     return 0;
 }
 
@@ -1349,5 +1461,6 @@ pub fn main(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "config")) return configCmd(rest);
     if (std.mem.eql(u8, cmd, "mkiso-images")) return mkisoImages(rest);
     if (std.mem.eql(u8, cmd, "isohybrid")) return isohybrid(rest);
+    if (std.mem.eql(u8, cmd, "efi-loader")) return efiLoader(rest);
     return usage();
 }
