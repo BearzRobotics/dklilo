@@ -11,6 +11,8 @@
 //! without one. It provides:
 //!
 //!   read(lba: u64, buf: []u8) uefi.Status        one call to the firmware
+//!   asking(Attempt) void                         told before every call
+//!   answered(Attempt) void                       told of every call that worked
 //!   failed(Failure) void                         told of every failed attempt
 //!   pause(microseconds: usize) void              waits before another attempt
 
@@ -28,6 +30,15 @@ const retry_waits = [_]usize{ 100_000, 500_000, 1_000_000 };
 
 /// How many times one piece is asked for before giving up.
 pub const max_attempts = retry_waits.len + 1;
+
+/// One call to the firmware, about to be made or just made.
+pub const Attempt = struct {
+    lba: u64,
+    /// Sectors asked for.
+    blocks: usize,
+    /// 1 for the first attempt at this piece.
+    attempt: u8,
+};
 
 /// One attempt that failed.
 pub const Failure = struct {
@@ -75,8 +86,10 @@ pub fn read(source: anytype, lba: u64, sector_size: u32, buf: []u8, bounce: ?[]u
 fn readPiece(source: anytype, lba: u64, sector_size: u32, target: []u8) error{IoError}!void {
     var attempt: u8 = 1;
     while (true) : (attempt += 1) {
+        const asked = Attempt{ .lba = lba, .blocks = target.len / sector_size, .attempt = attempt };
+        source.asking(asked);
         const status = source.read(lba, target);
-        if (status == .success) return;
+        if (status == .success) return source.answered(asked);
         const retrying = attempt < max_attempts and worthRetrying(status);
         source.failed(.{
             .lba = lba,
@@ -107,6 +120,19 @@ const FakeSource = struct {
     failures: usize = 0,
     last: ?Failure = null,
     paused: usize = 0,
+    asked: usize = 0,
+    worked: usize = 0,
+    /// The attempt number of the last call that worked.
+    worked_on: u8 = 0,
+
+    fn asking(self: *FakeSource, _: Attempt) void {
+        self.asked += 1;
+    }
+
+    fn answered(self: *FakeSource, a: Attempt) void {
+        self.worked += 1;
+        self.worked_on = a.attempt;
+    }
 
     fn byteAt(offset: u64) u8 {
         return @truncate(offset *% 31 +% offset / sector);
@@ -172,6 +198,11 @@ test "a failed piece is asked for again, and only that piece" {
     try testing.expect(fw.last.?.retrying);
     try testing.expectEqual(@as(u64, max_chunk / FakeSource.sector), fw.last.?.lba);
     try testing.expectEqual(@as(usize, retry_waits[0] + retry_waits[1]), fw.paused);
+    // Every call is announced, and every one that works is reported, with the
+    // attempt it worked on: silence after a retry must not look like success.
+    try testing.expectEqual(@as(usize, 4), fw.asked);
+    try testing.expectEqual(@as(usize, 2), fw.worked);
+    try testing.expectEqual(@as(u8, 3), fw.worked_on);
     try FakeSource.expectData(0, buf);
 }
 

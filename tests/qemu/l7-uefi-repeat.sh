@@ -83,8 +83,11 @@ printf '[inject-error]\nevent = "read_aio"\nerrno = "5"\nsector = "%s"\n' "$bad_
 qemu "$d/fault.txt" 120 -device qemu-xhci \
     -drive if=none,id=stick,format=raw,file="blkdebug:$d/blkdebug.conf:$d/dklilo.iso" \
     -device usb-storage,drive=stick
+# The line put up before each call, once something has failed.
+bad_lba=$(sed 's/\x1b\[[0-9;]*[A-Za-z]/ /g' "$d/fault.txt" | grep -ao 'at LBA [0-9]*: device_error' | head -1 | grep -o '[0-9]*' | head -1)
 missing=
 for text in "(status 0x8000000000000007), attempt 1 of 4, trying again" "attempt 4 of 4, giving up" \
+        "sectors at LBA $bad_lba, attempt 2... " \
         "reading 2048 sectors of 512 bytes at LBA" "device_error" "/boot/initrd.cpio: " "Boot failed"; do
     grep -qaF -- "$text" "$d/fault.txt" || missing="$missing [$text]"
 done

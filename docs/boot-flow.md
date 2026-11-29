@@ -89,7 +89,9 @@ same stage 2 copy inside the ISO.
    up to 4 times, waiting 0.1, 0.5 and 1 s between, unless the status says
    that the request or medium is wrong. Every failed attempt is printed with
    the disk, sectors and the firmware's status
-   (`src/common/firmwareread.zig`). If any failed, the count and the last one
+   (`src/common/firmwareread.zig`). After the first failure, each call is also
+   shown before it is made and marked `ok` when it returns, so that a call
+   that never returns can be told from a later one. If any failed, the count and the last one
    are shown again, for 5 s, before a kernel is started. The firmware's partition handles are ignored. Which disk it started from
    is found by comparing device paths.
 3. **Configuration and menu** work exactly as on BIOS. The firmware console

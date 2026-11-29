@@ -213,6 +213,19 @@ const DiskSource = struct {
         return self.disk.firmwareRead(lba, buf);
     }
 
+    /// Once a read has failed, every call is put on the screen before it is
+    /// made and marked when it returns: if the firmware never returns, the
+    /// last line says from which call.
+    pub fn asking(self: DiskSource, a: common.firmwareread.Attempt) void {
+        if (failed_reads == 0) return;
+        say("disk {d}: {d} sectors at LBA {d}, attempt {d}... ", .{ self.disk.index, a.blocks, a.lba, a.attempt });
+    }
+
+    pub fn answered(_: DiskSource, a: common.firmwareread.Attempt) void {
+        if (failed_reads == 0) return;
+        if (a.attempt == 1) say("ok\r\n", .{}) else say("ok, the retry worked\r\n", .{});
+    }
+
     pub fn failed(self: DiskSource, f: common.firmwareread.Failure) void {
         const seen = ReadFailure{ .disk = self.disk.index, .sector_size = self.disk.bio.media.block_size, .failure = f };
         failed_reads +|= 1;
