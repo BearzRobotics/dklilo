@@ -30,8 +30,9 @@ pub const Choice = struct {
     cmdline: []const u8,
 };
 
-/// The room the loaders have for a command line.
-pub const max_cmdline = 1024;
+/// The room the loaders have for a command line: what x86 and AArch64 kernels
+/// take (their `COMMAND_LINE_SIZE` of 2048, less the terminating zero).
+pub const max_cmdline = 2047;
 
 /// Builds the default kernel command line for an entry: `root=`, then
 /// `append`, then (for a loopback ISO entry) `iso-scan/filename=` with the
@@ -75,45 +76,92 @@ pub const locked_message = "Secure Boot is on: this needs a password (none is se
 
 pub const EditResult = enum { accepted, cancelled };
 
-/// A one-line editor at (row, col). `buf[0..len.*]` is the initial text and
-/// the result. With `mask`, characters are shown as `*` (password entry).
-pub fn editLine(con: Console, row: u16, col: u16, buf: []u8, len: *usize, mask: bool) EditResult {
+/// An editor for one line of text, starting at (row, col). `buf[0..len.*]` is
+/// the initial text and the result. With `mask`, characters are shown as `*`
+/// (password entry).
+///
+/// With `rows` of 1 the text scrolls sideways. With more, it wraps onto the
+/// rows below, from column 0, and scrolls by whole rows once it fills them.
+///
+/// Only what a key changed is drawn again: on a serial line, redrawing a long
+/// command line for every key would be slow enough to lose typed characters.
+pub fn editLine(con: Console, row: u16, col: u16, rows: u16, buf: []u8, len: *usize, mask: bool) EditResult {
     var cursor = len.*;
-    const width = con.size().cols;
+    const size = con.size();
+    // The last column is left alone: writing there can scroll the screen.
+    const width: usize = @max(1, size.cols -| 1);
+    const first_col: usize = @min(col, width - 1);
+    const height: usize = @max(1, @min(rows, size.rows -| row));
+    // The text and the cursor after it lie on a grid `width` cells wide, the
+    // first of them at `first_col`. `cells` of it are on screen, from `top`.
+    const cells: usize = if (height == 1) width - first_col else height * width;
+    var top: usize = if (height == 1) first_col else 0;
+    // The first character to draw again, and how many were last drawn.
+    var dirty: ?usize = 0;
+    var drawn: usize = 0;
     while (true) {
-        // Redraw the whole line: simple and correct on every console type.
-        con.moveTo(row, col);
-        var shown: usize = 0;
-        const avail: usize = if (width > col + 1) width - col - 1 else 0;
-        // Scroll horizontally so the cursor stays visible.
-        const start: usize = if (cursor > avail) cursor - avail else 0;
-        var i = start;
-        while (i < len.* and shown < avail) : (i += 1) {
-            con.puts(if (mask) "*" else buf[i .. i + 1]);
-            shown += 1;
+        // Keep the cursor on screen: sideways by single cells, or by rows.
+        const at = first_col + cursor;
+        const old_top = top;
+        if (height == 1) {
+            top = @max(first_col, (at + 1) -| cells);
+        } else {
+            if (at < top) top = at - at % width;
+            if (at >= top + cells) top = at - at % width + width - cells;
         }
-        while (shown < avail) : (shown += 1) con.puts(" ");
-        con.moveTo(row, col + @as(u16, @intCast(cursor - start)));
+        if (top != old_top) {
+            dirty = 0;
+            // Everything on screen may hold old text.
+            drawn = buf.len;
+        }
+        if (dirty) |from| {
+            // Through the end of the text, and over what was left of a longer one.
+            const end = first_col + @max(len.*, drawn);
+            var cell = @max(first_col + from, top);
+            var placed = false;
+            while (cell < end and cell < top + cells) : (cell += 1) {
+                const place = cellPlace(cell, top, first_col, width, height);
+                if (!placed or place.col == 0) {
+                    con.moveTo(@intCast(row + place.row), @intCast(place.col));
+                    placed = true;
+                }
+                const i = cell - first_col;
+                con.puts(if (i >= len.*) " " else if (mask) "*" else buf[i .. i + 1]);
+            }
+            drawn = len.*;
+            dirty = null;
+        }
+        const place = cellPlace(at, top, first_col, width, height);
+        con.moveTo(@intCast(row + place.row), @intCast(place.col));
 
         switch (con.getKey(null)) {
             .enter => return .accepted,
             .esc => return .cancelled,
             .left => cursor -|= 1,
             .right => cursor = @min(cursor + 1, len.*),
+            .up => if (height > 1) {
+                cursor -|= width;
+            },
+            .down => if (height > 1) {
+                cursor = @min(cursor + width, len.*);
+            },
             .home => cursor = 0,
             .end => cursor = len.*,
             .backspace => if (cursor > 0) {
                 std.mem.copyForwards(u8, buf[cursor - 1 .. len.* - 1], buf[cursor..len.*]);
                 cursor -= 1;
                 len.* -= 1;
+                dirty = cursor;
             },
             .delete => if (cursor < len.*) {
                 std.mem.copyForwards(u8, buf[cursor .. len.* - 1], buf[cursor + 1 .. len.*]);
                 len.* -= 1;
+                dirty = cursor;
             },
             .char => |c| if (len.* < buf.len) {
                 std.mem.copyBackwards(u8, buf[cursor + 1 .. len.* + 1], buf[cursor..len.*]);
                 buf[cursor] = c;
+                dirty = cursor;
                 cursor += 1;
                 len.* += 1;
             },
@@ -121,6 +169,16 @@ pub fn editLine(con: Console, row: u16, col: u16, buf: []u8, len: *usize, mask: 
         }
     }
 }
+
+/// Where a cell of the editor's grid is, counted from the editor's first row.
+/// One row shows the cells from `top` on, starting at `first_col`.
+fn cellPlace(cell: usize, top: usize, first_col: usize, width: usize, height: usize) struct { row: usize, col: usize } {
+    if (height == 1) return .{ .row = 0, .col = first_col + (cell - top) };
+    return .{ .row = (cell - top) / width, .col = cell % width };
+}
+
+/// Enough rows for any command line; `editLine` stops at the screen's edge.
+const many_rows = std.math.maxInt(u16);
 
 /// Screen rows the menu needs besides the entries: the title and a blank, then
 /// a blank, the key help, the countdown, a blank and two rows for questions.
@@ -246,7 +304,7 @@ fn askPassword(con: Console, cfg: *const config.Config, row: u16) bool {
     var pw_len: usize = 0;
     con.moveTo(row, 0);
     con.puts("Password: ");
-    const r = editLine(con, row, 10, &pw, &pw_len, true);
+    const r = editLine(con, row, 10, 1, &pw, &pw_len, true);
     if (r == .accepted) {
         con.moveTo(row + 1, 0);
         con.puts("Checking...");
@@ -294,15 +352,17 @@ pub fn unlockWithoutMenu(con: Console, cfg: ?*const config.Config, secure_boot: 
 /// final line, or null if the user cancelled and wants the menu back.
 fn edit(con: Console, cfg: *const config.Config, sel: usize, cmd_buf: []u8) ?[]const u8 {
     const entry = cfg.entries[sel];
-    const row = promptRow(con, cfg);
 
     const initial = buildCmdline(entry, cmd_buf);
     var len = initial.len;
-    con.moveTo(row, 0);
-    con.puts("Command line:                                        ");
-    con.moveTo(row + 1, 0);
+    // The editor gets the whole screen, so that a long line can be seen.
+    con.clear();
+    con.moveTo(0, 0);
+    con.puts("Command line for ");
+    con.puts(entry.label);
+    con.moveTo(1, 0);
     con.puts("(Enter boots, Esc goes back)");
-    return switch (editLine(con, row, 14, cmd_buf, &len, false)) {
+    return switch (editLine(con, 3, 0, many_rows, cmd_buf, &len, false)) {
         .accepted => cmd_buf[0..len],
         .cancelled => null,
     };
@@ -325,11 +385,11 @@ pub fn manualPrompt(con: Console, reason: ManualReason, path_buf: []u8, cmd_buf:
     con.moveTo(2, 0);
     con.puts("Kernel path:  ");
     var plen: usize = 0;
-    if (editLine(con, 2, 14, path_buf, &plen, false) == .cancelled) return null;
+    if (editLine(con, 2, 14, 1, path_buf, &plen, false) == .cancelled) return null;
     con.moveTo(3, 0);
     con.puts("Command line: ");
     var clen: usize = 0;
-    if (editLine(con, 3, 14, cmd_buf, &clen, false) == .cancelled) return null;
+    if (editLine(con, 3, 14, many_rows, cmd_buf, &clen, false) == .cancelled) return null;
     return .{ .path = path_buf[0..plen], .cmdline = cmd_buf[0..clen] };
 }
 
@@ -662,4 +722,139 @@ test "booting by hand without a menu, with and without Secure Boot" {
     const bad = keysOf("nope") ++ [_]Key{.enter} ++ @as([denied_ticks]Key, @splat(.timeout));
     var f2 = FakeConsole{ .keys = &bad };
     try testing.expect(!unlockWithoutMenu(f2.con(), &locked, true));
+}
+
+/// A console with a screen, to see what the editor leaves on it.
+const ScreenConsole = struct {
+    const rows = 6;
+    const cols = 21; // the editor uses 20
+
+    keys: []const Key,
+    next: usize = 0,
+    screen: [rows][cols]u8 = @splat(@splat(' ')),
+    row: usize = 0,
+    col: usize = 0,
+    written: usize = 0,
+    /// The screen and cursor as they were when the last key was asked for.
+    at_row: usize = 0,
+    at_col: usize = 0,
+
+    const vt = Console.VTable{
+        .clear = clear,
+        .moveTo = moveTo,
+        .setHighlight = setHighlight,
+        .puts = puts,
+        .getKey = getKey,
+        .size = size,
+    };
+    fn con(self: *ScreenConsole) Console {
+        return .{ .ctx = self, .vtable = &vt };
+    }
+    fn me(ctx: *anyopaque) *ScreenConsole {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn clear(ctx: *anyopaque) void {
+        me(ctx).screen = @splat(@splat(' '));
+    }
+    fn moveTo(ctx: *anyopaque, row: u16, col: u16) void {
+        me(ctx).row = row;
+        me(ctx).col = col;
+    }
+    fn setHighlight(_: *anyopaque, _: bool) void {}
+    fn puts(ctx: *anyopaque, text: []const u8) void {
+        const f = me(ctx);
+        for (text) |c| {
+            // Off the screen, or in the column that can make it scroll.
+            if (f.row >= rows or f.col >= cols - 1) @panic("wrote where the editor must not");
+            f.screen[f.row][f.col] = c;
+            f.col += 1;
+            f.written += 1;
+        }
+    }
+    fn getKey(ctx: *anyopaque, _: ?u32) Key {
+        const f = me(ctx);
+        f.at_row = f.row;
+        f.at_col = f.col;
+        defer f.next += 1;
+        return f.keys[f.next];
+    }
+    fn size(_: *anyopaque) console.Size {
+        return .{ .rows = rows, .cols = cols };
+    }
+    fn expectRow(f: *const ScreenConsole, row: usize, want: []const u8) !void {
+        try testing.expectEqualStrings(want, std.mem.trimEnd(u8, &f.screen[row], " "));
+    }
+};
+
+const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+test "a long line wraps onto the rows below and stays editable" {
+    // 45 characters from column 4 of a 20-column editor: 16, 20 and 9.
+    var buf: [100]u8 = undefined;
+    @memcpy(buf[0..45], letters[0..45]);
+    var len: usize = 45;
+    // Up a row, delete the character before the cursor, type two.
+    var f = ScreenConsole{ .keys = &.{ .up, .backspace, .{ .char = '<' }, .{ .char = '>' }, .enter } };
+    try testing.expectEqual(EditResult.accepted, editLine(f.con(), 1, 4, many_rows, &buf, &len, false));
+    try testing.expectEqualStrings(letters[0..24] ++ "<>" ++ letters[25..45], buf[0..len]);
+    try f.expectRow(1, "    " ++ letters[0..16]);
+    try f.expectRow(2, letters[16..24] ++ "<>" ++ letters[25..35]);
+    try f.expectRow(3, letters[35..45]);
+    try testing.expectEqual(@as(usize, 2), f.at_row);
+    try testing.expectEqual(@as(usize, 10), f.at_col);
+}
+
+test "text longer than the screen scrolls by rows" {
+    var buf: [200]u8 = undefined;
+    var len: usize = 0;
+    // Five rows are below row 1; 120 characters need seven.
+    var keys: [123]Key = undefined;
+    for (keys[0..120], 0..) |*k, i| k.* = .{ .char = letters[i % letters.len] };
+    keys[120] = .home;
+    keys[121] = .end;
+    keys[122] = .enter;
+    var f = ScreenConsole{ .keys = &keys };
+    _ = editLine(f.con(), 1, 0, many_rows, &buf, &len, false);
+    try testing.expectEqual(@as(usize, 120), len);
+    // Back at the end: the last five rows, the cursor on an empty one.
+    try f.expectRow(1, buf[40..60]);
+    try f.expectRow(4, buf[100..120]);
+    try f.expectRow(5, "");
+    try testing.expectEqual(@as(usize, 5), f.at_row);
+}
+
+test "typing at the end draws one character, not the whole line" {
+    var buf: [100]u8 = undefined;
+    @memcpy(buf[0..50], letters[0..50]);
+    var len: usize = 50;
+    var f = ScreenConsole{ .keys = &.{ .{ .char = '!' }, .left, .left, .enter } };
+    _ = editLine(f.con(), 0, 0, many_rows, &buf, &len, false);
+    // The 50 characters once, then the typed one; moving writes nothing.
+    try testing.expectEqual(@as(usize, 51), f.written);
+}
+
+test "a one-row field scrolls sideways and clears what it removes" {
+    var buf: [40]u8 = undefined;
+    @memcpy(buf[0..30], letters[0..30]);
+    var len: usize = 30;
+    var f = ScreenConsole{ .keys = &.{ .home, .delete, .end, .backspace, .enter } };
+    _ = editLine(f.con(), 2, 5, 1, &buf, &len, false);
+    try testing.expectEqualStrings(letters[1..29], buf[0..len]);
+    // 15 cells from column 5, the last for the cursor.
+    try f.expectRow(2, "     " ++ letters[15..29]);
+    try f.expectRow(3, "");
+}
+
+test "a command line of the longest length can be typed" {
+    var cfg = try config.parse(testing.allocator, "image = /k\n", null);
+    defer cfg.deinit();
+    // More than fits: what is over the limit is not taken.
+    const keys = try testing.allocator.alloc(Key, max_cmdline + 12);
+    defer testing.allocator.free(keys);
+    @memset(keys, .{ .char = 'x' });
+    keys[0] = .{ .char = 'e' };
+    keys[keys.len - 1] = .enter;
+    var f = FakeConsole{ .keys = keys };
+    var buf: [max_cmdline]u8 = undefined;
+    try testing.expectEqual(@as(usize, max_cmdline), run(f.con(), &cfg, &buf, .{}).?.boot.cmdline.len);
 }

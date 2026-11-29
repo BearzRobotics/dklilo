@@ -89,6 +89,8 @@ command again. New in 0.0.6:
   includes scripts and installers that run it again over a signed loader.
 - New: `dklilo efi-loader`, and `--loader` for `install-uefi` and
   `mkiso-images`.
+- The command-line editor has a screen of its own and wraps long lines, and
+  a command line may be 2047 bytes (it was 1024). (Not in 0.0.6-rc.1.)
 
 ## Upgrading from 0.0.4
 

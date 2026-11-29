@@ -131,7 +131,7 @@ run "a partition without a boot sector isn't started" blank - "wait:dklilo boot 
 disk long "timeout = 0
 image = /boot/vmlinuz
     append = \"$(printf 'a%.0s' $(seq 200))\"" --cmdline-size 100
-run "a command line the kernel can't hold is reported" long - "wait:command line cut to 99" "wait:fake-kernel"
+run "a command line the kernel can't hold is reported" long - "wait:command line cut to 100" "wait:fake-kernel"
 
 # ---- stage 1 (BIOS-11) ------------------------------------------------------
 cp "$d/two.img" "$d/stale.img"

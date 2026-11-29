@@ -103,7 +103,7 @@ image = /boot/vmlinuz
 C
 expect "a repeated key is warned about" repeated pass "line 2: 'timeout'"
 
-{ printf 'image = /boot/vmlinuz\n    label = linux\n    append = "'; printf 'x%.0s' $(seq 1100); printf '"\n'; } | image long
+{ printf 'image = /boot/vmlinuz\n    label = linux\n    append = "'; printf 'x%.0s' $(seq 2100); printf '"\n'; } | image long
 expect "a command line too long for the loader is an error" long fail "command line"
 
 # ---- configurations and disks that must not trip check (INST-05) -----------

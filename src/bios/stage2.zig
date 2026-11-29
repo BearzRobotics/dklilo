@@ -256,7 +256,8 @@ fn bootLinux(
 
     // Command line and the zero page.
     const cmd: [*]u8 = @ptrFromInt(rm.cmdline_addr);
-    const max_cmd = @min(@as(usize, if (kernel.header.cmdline_size == 0) 255 else kernel.header.cmdline_size), max_cmdline_area) - 1;
+    // `cmdline_size` doesn't count the terminating zero; the area has to.
+    const max_cmd = @min(@as(usize, if (kernel.header.cmdline_size == 0) 255 else kernel.header.cmdline_size), max_cmdline_area - 1);
     const cn = @min(cmdline.len, max_cmd);
     if (cn < cmdline.len) say("\r\nwarning: command line cut to {d} bytes, all this kernel takes", .{cn});
     @memcpy(cmd[0..cn], cmdline[0..cn]);

@@ -142,7 +142,7 @@ prefix. `UUID=` does not match FAT or ISO 9660 volumes. When more than one volum
 matches a prefix, one on the same disk as the configuration is preferred, so
 that a cloned disk or a USB stick does not take over.
 
-A command line (`root=`, `append` and what dklilo adds) may be up to 1024
+A command line (`root=`, `append` and what dklilo adds) may be up to 2047
 bytes. A path must name a regular file, or a symlink to one.
 
 Journals and btrfs logs are not replayed. On a filesystem that was not
@@ -155,9 +155,10 @@ zlib, LZO and zstd compression), FAT12/16/32 and ISO 9660 with Rock Ridge.
 ## THE MENU
 
 Up/Down choose an entry and Enter boots it; a list too long for the screen
-scrolls. `e` edits the kernel command line
-(Enter boots, Esc goes back); for a `restricted` entry it asks for the
-password first. `m` boots a kernel by hand: it asks for the kernel's path and a
+scrolls. `e` edits the kernel command line on a screen of its own
+(Enter boots, Esc goes back), where a long line wraps onto further rows and
+scrolls once it fills them; Left, Right, Up, Down, Home and End move in it.
+For a `restricted` entry it asks for the password first. `m` boots a kernel by hand: it asks for the kernel's path and a
 command line, after the password if one is configured. Any key stops the
 countdown. The menu appears on the screen and on the serial port at the same
 time.
