@@ -67,6 +67,8 @@ pub const Entry = struct {
     line: usize = 0,
 };
 
+pub const Resolution = struct { width: u32, height: u32 };
+
 pub const Config = struct {
     allocator: std.mem.Allocator,
     /// Tenths of a second; null waits forever.
@@ -76,6 +78,9 @@ pub const Config = struct {
     serial: ?Serial = null,
     /// The password's hash, in either form `password.zig` describes.
     password: ?[]const u8 = null,
+    /// `resolution = WxH`: the graphics mode the UEFI loader asks for. Null
+    /// leaves the firmware's choice alone.
+    resolution: ?Resolution = null,
     entries: []Entry = &.{},
 
     pub fn deinit(self: *Config) void {
@@ -146,7 +151,7 @@ fn flag(diag: ?*Diagnostic, line: usize, key: []const u8, value: []const u8) boo
 }
 
 /// Keys that may be given once, globally or once per entry.
-const single_keys = [_][]const u8{ "timeout", "default", "password", "serial", "label", "root", "append", "subvol", "iso" };
+const single_keys = [_][]const u8{ "timeout", "default", "password", "serial", "resolution", "label", "root", "append", "subvol", "iso" };
 
 /// Parses `text`. On error, `diag` (if given) gets the offending line.
 pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic) Error!Config {
@@ -227,6 +232,14 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
                 if (it.next() != null) Diagnostic.warn(diag, .{ .line = line_no, .key = key, .kind = .ignored_value });
                 if (baud == 0 or baud > 115200) return error.Syntax;
                 cfg.serial = .{ .port = port, .baud = baud };
+            } else if (std.mem.eql(u8, key, "resolution")) {
+                if (!std.ascii.eqlIgnoreCase(value, "auto")) {
+                    const x = std.mem.indexOfAny(u8, value, "xX") orelse return error.Syntax;
+                    const w = try parseNum(u32, trim(value[0..x]));
+                    const h = try parseNum(u32, trim(value[x + 1 ..]));
+                    if (w == 0 or h == 0) return error.Syntax;
+                    cfg.resolution = .{ .width = w, .height = h };
+                }
             } else if (isEntryKey(key)) {
                 return error.MisplacedKey;
             } else return error.UnknownKey;
@@ -293,7 +306,7 @@ fn isEntryKey(k: []const u8) bool {
 }
 
 fn isGlobalKey(k: []const u8) bool {
-    inline for (.{ "timeout", "default", "prompt", "serial", "password" }) |n| {
+    inline for (.{ "timeout", "default", "prompt", "serial", "password", "resolution" }) |n| {
         if (std.mem.eql(u8, k, n)) return true;
     }
     return false;
@@ -331,6 +344,18 @@ pub fn specPath(spec: []const u8) []const u8 {
 }
 
 const testing = std.testing;
+
+test "resolution key" {
+    var c = try parse(testing.allocator, "resolution = 1280x720\nimage = /k\nlabel = a\n", null);
+    defer c.deinit();
+    try testing.expectEqual(@as(u32, 1280), c.resolution.?.width);
+    try testing.expectEqual(@as(u32, 720), c.resolution.?.height);
+    var a = try parse(testing.allocator, "resolution = auto\nimage = /k\nlabel = a\n", null);
+    defer a.deinit();
+    try testing.expect(a.resolution == null);
+    try testing.expectError(error.Syntax, parse(testing.allocator, "resolution = 1280\n", null));
+    try testing.expectError(error.Syntax, parse(testing.allocator, "resolution = 0x0\n", null));
+}
 
 test "iso key and specPath" {
     var c = try parse(testing.allocator, "image = /boot/vmlinuz\n  iso = LABEL=data:/isos/r.iso\n", null);

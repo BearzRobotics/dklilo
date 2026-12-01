@@ -57,6 +57,12 @@ an ISO written to a stick).
 :   Parsed, but not used: the BIOS loader always uses COM1 at 115200 8N1, and
     the UEFI loader the firmware's console.
 
+`resolution = WIDTHxHEIGHT`
+:   The graphics mode the UEFI loader switches to before showing the menu,
+    for example `1280x720`. A smaller mode makes the text larger. If the
+    firmware has no such mode, nothing changes. Absent, or `auto`: the
+    firmware's choice. The BIOS loader ignores it.
+
 `password = HASH`
 :   A hash of the password needed to edit the command line of `restricted`
     entries, and to boot by hand from the menu. Never store the password

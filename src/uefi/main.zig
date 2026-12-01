@@ -132,6 +132,23 @@ const UefiConsole = struct {
     }
 };
 
+/// Switches the display to the mode `res` names, if the firmware has one. Any
+/// failure leaves the mode alone.
+fn setResolution(res: common.config.Resolution) void {
+    const bs = uefi.system_table.boot_services.?;
+    const gop = (bs.locateProtocol(uefi.protocol.GraphicsOutput, null) catch null) orelse return;
+    var i: u32 = 0;
+    while (i < gop.mode.max_mode) : (i += 1) {
+        const info = gop.queryMode(i) catch continue;
+        if (info.horizontal_resolution != res.width or info.vertical_resolution != res.height) continue;
+        if (i != gop.mode.mode) {
+            gop.setMode(i) catch return;
+            UefiConsole.clear(&UefiConsole.dummy);
+        }
+        return;
+    }
+}
+
 fn say(comptime fmt: []const u8, args: anytype) void {
     var buf: [512]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
@@ -667,6 +684,7 @@ pub fn main() void {
             _ = con.getKey(3000);
             return manual(&set, con, null);
         };
+        if (cfg.resolution) |res| setResolution(res);
         var failed = false; // from then on, only a key starts anything
         while (true) {
             var cmd: [common.menu.max_cmdline]u8 = undefined;
