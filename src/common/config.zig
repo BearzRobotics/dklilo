@@ -149,6 +149,14 @@ pub const Config = struct {
     timeout: ?u32 = null,
     default: ?[]const u8 = null,
     prompt: bool = false,
+    /// `boot`: where LILO installs; `install-bios --config` uses it when no
+    /// disk is given.
+    boot: ?[]const u8 = null,
+    /// `unattended`: typed (or noise) characters restart the countdown instead
+    /// of stopping it.
+    unattended: bool = false,
+    /// `nowarn`: `dklilo check` and the installer leave out their warnings.
+    nowarn: bool = false,
     /// `single-key`: a key that is the first letter of exactly one label
     /// boots that entry.
     single_key: bool = false,
@@ -255,7 +263,7 @@ pub const lilo_ignored = [_][]const u8{
     "disktab",                      "bios-passes-dl",         "large-memory",
     "static-BIOS-codes",            "suppress-boot-time-BIOS-data",
     "noraid",                       "raid-extra-boot",        "nodevcache",
-    "el-torito-bootable-CD",
+    "el-torito-bootable-CD", "verbose",
 };
 
 /// LILO keys for things dklilo doesn't do: `lock` and `fallback` store a
@@ -276,7 +284,7 @@ fn inList(list: []const []const u8, key: []const u8) bool {
 }
 
 /// Keys that may be given once, globally or once per entry.
-const single_keys = [_][]const u8{ "timeout", "delay", "default", "password", "serial", "resolution", "menu-title", "menu-scheme", "message", "label", "alias", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
+const single_keys = [_][]const u8{ "timeout", "delay", "default", "boot", "password", "serial", "resolution", "menu-title", "menu-scheme", "message", "label", "alias", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
 
 /// Whether a line is continued on the next one: it ends in a backslash and is
 /// not a comment.
@@ -348,6 +356,12 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
         // Flags need no value.
         if (std.mem.eql(u8, key, "prompt")) {
             cfg.prompt = flag(diag, line_no, key, value);
+            continue;
+        }
+        if (std.mem.eql(u8, key, "unattended") or std.mem.eql(u8, key, "nowarn")) {
+            if (entries.items.len != 0) return error.MisplacedKey;
+            const on = flag(diag, line_no, key, value);
+            if (key[0] == 'u') cfg.unattended = on else cfg.nowarn = on;
             continue;
         }
         if (std.mem.eql(u8, key, "single-key")) {
@@ -434,6 +448,9 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
                 if (it.next() != null) Diagnostic.warn(diag, .{ .line = line_no, .key = key, .kind = .ignored_value });
                 if (baud == 0 or baud > 115200) return error.Syntax;
                 cfg.serial = .{ .port = port, .baud = baud };
+            } else if (std.mem.eql(u8, key, "boot")) {
+                if (value.len == 0) return error.MissingValue;
+                cfg.boot = value;
             } else if (std.mem.eql(u8, key, "menu-title")) {
                 cfg.menu_title = value;
             } else if (std.mem.eql(u8, key, "menu-scheme")) {
@@ -657,7 +674,7 @@ fn isEntryKey(k: []const u8) bool {
 }
 
 fn isGlobalKey(k: []const u8) bool {
-    inline for (.{ "timeout", "default", "delay", "prompt", "single-key", "serial", "password", "resolution", "menu-title", "menu-scheme", "message" }) |n| {
+    inline for (.{ "timeout", "default", "delay", "boot", "prompt", "single-key", "unattended", "nowarn", "serial", "password", "resolution", "menu-title", "menu-scheme", "message" }) |n| {
         if (std.mem.eql(u8, k, n)) return true;
     }
     return false;
@@ -715,8 +732,7 @@ test "LILO installer keys are accepted anywhere" {
     defer c.deinit();
     try testing.expectEqual(@as(?u32, 5), c.timeout);
     try testing.expectEqual(@as(usize, 1), c.entries.len);
-    // `boot` is a real key from a later batch; until then it is unknown.
-    try testing.expectError(error.UnknownKey, parse(testing.allocator, "boot = /dev/sda\n", null));
+    try testing.expectError(error.UnknownKey, parse(testing.allocator, "bogus = /dev/sda\n", null));
 }
 
 test "ignored keys are listed once each, and graphics keys marked reserved" {
@@ -832,6 +848,14 @@ test "menu-title, menu-scheme and message" {
     try testing.expectError(error.Syntax, parse(testing.allocator, "menu-scheme = xx\n", null));
     try testing.expectError(error.Syntax, parse(testing.allocator, "menu-scheme = wW\n", null));
     try testing.expectError(error.MisplacedKey, parse(testing.allocator, "image = /k\nmessage = /m\n", null));
+}
+
+test "boot, unattended and nowarn" {
+    var c = try parse(testing.allocator, "boot = /dev/sda\nunattended\nnowarn\nverbose = 3\ntimeout = 5\n", null);
+    defer c.deinit();
+    try testing.expectEqualStrings("/dev/sda", c.boot.?);
+    try testing.expect(c.unattended and c.nowarn);
+    try testing.expectError(error.MisplacedKey, parse(testing.allocator, "image = /k\nboot = /dev/sda\n", null));
 }
 
 test "resolution key" {

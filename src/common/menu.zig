@@ -374,6 +374,13 @@ fn runMenu(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State)
                 continue;
             },
             else => {
+                // `unattended`: a typed character, or line noise, only
+                // starts the countdown again.
+                if (cfg.unattended and remaining != null and (key == .char or key == .other)) {
+                    remaining = cfg.timeout;
+                    full = false;
+                    continue;
+                }
                 remaining = null;
                 full = true;
             },
@@ -766,6 +773,18 @@ test "single-key boots the entry whose label starts with the key" {
     // 'l' starts two labels: nothing happens, and Enter boots the default.
     var f2 = FakeConsole{ .keys = &[_]Key{ .{ .char = 'l' }, .enter } };
     try testing.expectEqual(@as(usize, 0), run(f2.con(), &cfg, &buf, .{}).?.boot.index);
+}
+
+test "unattended: noise restarts the countdown, and the default boots" {
+    var cfg = try config.parse(testing.allocator, "unattended\ntimeout = 20\ndefault = b\nimage = /a\nlabel = a\nimage = /b\nlabel = b\n", null);
+    defer cfg.deinit();
+    var buf: [64]u8 = undefined;
+    // Ten ticks, noise, the full twenty again (the noise ends it before then
+    // if it stopped the countdown): the default still boots.
+    const keys = @as([10]Key, @splat(.timeout)) ++ [_]Key{ .{ .char = 'x' }, .other } ++ @as([20]Key, @splat(.timeout));
+    var f = FakeConsole{ .keys = &keys };
+    try testing.expectEqual(@as(usize, 1), run(f.con(), &cfg, &buf, .{}).?.boot.index);
+    try testing.expectEqual(keys.len, f.next);
 }
 
 test "a message goes above the menu, a title replaces the name, a scheme sets colours" {

@@ -61,7 +61,10 @@ The border colour is parsed, but no border is drawn yet.
   (colours), on BIOS, UEFI and serial.
 - Test: screen captures from QEMU; a serial run must stay readable.
 
-## Batch 5: installer keys
+## Batch 5: installer keys (done)
+
+`verbose` and `install=` are ignored (dklilo's tools already say what they do,
+and it has one menu). `boot=` is used by `install-bios --config` only.
 
 - `boot=` as the default target of `dklilo install-bios`, `verbose`,
   `nowarn`, `unattended`, `install=` (`text` and `menu` only).

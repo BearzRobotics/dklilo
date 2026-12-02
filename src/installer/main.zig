@@ -61,7 +61,13 @@ fn print(file: Io.File, comptime fmt: []const u8, args: anytype) void {
     file.writeStreamingAll(io_global, s) catch {};
 }
 
+/// `nowarn` in the configuration being checked.
+var nowarn = false;
+
 fn out(comptime fmt: []const u8, args: anytype) void {
+    if (comptime std.mem.startsWith(u8, fmt, "warn:")) {
+        if (nowarn) return;
+    }
     print(Io.File.stdout(), fmt, args);
 }
 
@@ -228,6 +234,28 @@ fn namesPartition(path: [:0]const u8) !bool {
 
 // ---- install-bios ----------------------------------------------------------
 
+/// The `boot =` of the configuration `file`, as the disk to install to.
+fn bootFromConfig(file: []const u8) !?[:0]const u8 {
+    const data = Io.Dir.cwd().readFileAlloc(io_global, file, arena_global, .limited(1 << 20)) catch |e| {
+        err("dklilo: cannot read {s}: {s}\n", .{ file, @errorName(e) });
+        return null;
+    };
+    var diag = common.config.Diagnostic{};
+    var cfg = common.config.parse(arena_global, data, &diag) catch |e| {
+        err("dklilo: {s} line {d}: {s}\n", .{ file, diag.line, @errorName(e) });
+        return null;
+    };
+    defer cfg.deinit();
+    const boot = cfg.boot orelse {
+        err("dklilo: no disk given, and {s} has no 'boot =' line\n", .{file});
+        return null;
+    };
+    out("Installing to {s}, from 'boot =' in {s}\n", .{ boot, file });
+    const z = try arena_global.allocSentinel(u8, boot.len, 0);
+    @memcpy(z, boot);
+    return z;
+}
+
 fn installBios(args: []const [:0]const u8) !u8 {
     var disk_path: ?[:0]const u8 = null;
     var yes = false;
@@ -263,7 +291,8 @@ fn installBios(args: []const [:0]const u8) !u8 {
             mountinfo_override = args[i];
         } else if (disk_path == null and !isOption(a)) disk_path = a else return usage();
     }
-    const path = disk_path orelse return usage();
+    // LILO's `boot =` names the disk when none is given.
+    const path = disk_path orelse (try bootFromConfig(config_file orelse return usage())) orelse return 1;
     if (replace_config and config_file == null) return usage();
     // A custom configuration settles which partition is recorded.
     if (config_file != null and config_choice != .automatic) return usage();
@@ -1233,6 +1262,7 @@ fn checkText(
         return 1;
     };
     defer cfg.deinit();
+    nowarn = cfg.nowarn;
     if (cfg.entries.len == 0) {
         out("no entries: the loader will ask for a kernel and command line\n", .{});
         return 0;

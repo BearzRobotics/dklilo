@@ -225,6 +225,16 @@ C
 expect "a missing message file is only a warning" msgcheck pass "message /boot/no-message.txt: .*without it"
 expect "a long menu-title is warned about" msgcheck pass "menu-title is longer than"
 
+image nowarned <<'C'
+nowarn
+verbose = 2
+password = 5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8
+image = /boot/vmlinuz
+    label = linux
+C
+expect "nowarn silences warnings" nowarned pass "all files found"
+if grep -q "^warn:\|^ *warn:" "$d/out.txt"; then bad "nowarn: a warning was printed"; fi
+
 # ---- a filesystem with a journal to replay (FS-11) --------------------------
 image unclean <<'C'
 image = /boot/vmlinuz

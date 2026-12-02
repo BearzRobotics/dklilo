@@ -50,6 +50,21 @@ an ISO written to a stick).
 :   LILO's name for the same wait as `timeout`, in tenths of a second. If both
     are given, `timeout` counts.
 
+`boot = DEVICE`
+:   LILO's install target. The loaders ignore it. `dklilo install-bios
+    --config FILE` with no disk on the command line installs to this one, which
+    has to be a whole disk, not a partition. `install-uefi` does not use it.
+
+`unattended`
+:   For a noisy serial line: a typed character, or noise, starts the
+    `timeout` countdown over instead of stopping it, and the countdown always
+    ends by booting the default entry. The arrow keys and Enter still work.
+
+`nowarn`
+:   `dklilo check`, and the installer commands that check a configuration,
+    leave out their warnings (the lines that start `warn:`). Failures are still
+    reported.
+
 `default = LABEL`
 :   The entry to boot by default. It must exist. Absent: the first entry.
 
@@ -270,9 +285,10 @@ sector, BIOS disk geometry, RAID and device handling), which dklilo does not
 need: `map`, `backup`, `force-backup`, `compact`, `install`, `fix-table`,
 `ignore-table`, `change-rules`, `lba32`, `linear`, `geometric`, `disk`,
 `disktab`, `bios-passes-dl`, `large-memory`, `static-BIOS-codes`,
-`suppress-boot-time-BIOS-data`, `noraid`, `raid-extra-boot`, `nodevcache` and
-`el-torito-bootable-CD`. `dklilo check` lists the ones a file uses, once each;
-the loader says nothing.
+`suppress-boot-time-BIOS-data`, `noraid`, `raid-extra-boot`, `nodevcache`,
+`el-torito-bootable-CD` and `verbose`. (`install` chooses among LILO's `text`,
+`menu` and `bmp` interfaces; dklilo has one menu.) `dklilo check` lists the
+ones a file uses, once each; the loader says nothing.
 
 These LILO keys are accepted, anywhere in the file and with or without a
 value, and also do nothing, for things dklilo doesn't do: `lock` and

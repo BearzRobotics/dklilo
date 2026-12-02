@@ -161,5 +161,18 @@ if uefi --removable --config "$d/mine.conf"; then bad "installed a configuration
 elif [ -n "$(ls -A "$d/esp")" ]; then bad "refused, but wrote to the ESP"
 else echo "ok: --removable checks paths against the ESP"; fi
 
+# LILO's `boot =` names the disk when none is given.
+disk bootkey; rm -f "${conf:?}"
+printf 'boot = %s\nprompt\nimage = /boot/vmlinuz\n    label = mine\n' "$d/bootkey.img" > "$d/boot.conf"
+if "$dk" install-bios --config "$d/boot.conf" --mountinfo "$d/mounts" --system-root "$d/target" --yes > "$d/out.txt" 2>&1 &&
+   grep -qF "from 'boot ='" "$d/out.txt" && cmp -s "$conf" "$d/boot.conf"; then
+    echo "ok: install-bios --config takes the disk from boot ="
+else bad "boot =: $(cat "$d/out.txt")"; fi
+printf 'prompt\nimage = /boot/vmlinuz\n    label = mine\n' > "$d/noboot.conf"
+if "$dk" install-bios --config "$d/noboot.conf" --mountinfo "$d/mounts" --system-root "$d/target" --yes > "$d/out.txt" 2>&1; then
+    bad "installed with no disk and no boot ="
+elif grep -qF "no 'boot =' line" "$d/out.txt"; then echo "ok: no disk and no boot = is refused"
+else bad "no boot =: $(cat "$d/out.txt")"; fi
+
 [ $failures -eq 0 ] || { echo "FAIL: $failures custom config case(s)"; exit 1; }
 echo "PASS: a custom configuration is written where the loader will read it"
