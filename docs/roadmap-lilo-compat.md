@@ -40,7 +40,13 @@ written into the boot header.
   globally act as defaults for every entry.
 - Test: QEMU boots that print `/proc/cmdline`, per key.
 
-## Batch 3: menu behaviour
+## Batch 3: menu behaviour (done)
+
+Changed on the way: `lock` and `fallback` need to write a command line to the
+disk, which dklilo never does, and `nokbdefault`, `nokbdisable`, `vmdefault`,
+`vmwarn` and `vmdisable` depend on telling machines apart; they are accepted
+and ignored, with their own line in `dklilo check`. LILO's `optional` means
+"leave the entry out if its files are missing": here `dklilo check` only warns.
 
 - `alias`, `lock`, `single-key`, `nokbdefault`, `vmdefault`, `fallback`,
   `mandatory`, `optional`, `bypass`, a global `restricted`, a per-entry

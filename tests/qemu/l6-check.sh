@@ -190,6 +190,32 @@ C
 expect "LILO installer keys are accepted and listed once" lilokeys pass "3 LILO installer keys are ignored, not needed by dklilo: map lba32 compact"
 expect "LILO graphics keys are listed as reserved" lilokeys pass "graphics-menu keys.*bitmap bmp-colors"
 
+# ---- LILO's menu keys ------------------------------------------------------
+image lilomenu <<'C'
+single-key
+default = old
+lock
+fallback = "single"
+image = /boot/vmlinuz
+    label = linux
+    alias = old
+image = /boot/vmlinuz
+    label = lite
+image = /boot/vmlinuz
+    label = memtest
+    mandatory
+C
+expect "an alias can be the default; single-key clashes are warned about" lilomenu pass "lite: single-key: starts with the same letter as linux"
+expect "single-key says e and m keep their meaning" lilomenu pass "memtest: with single-key, 'e' and 'm'"
+expect "mandatory without a password is warned about" lilomenu pass "memtest: 'restricted' or 'mandatory' without a 'password'"
+expect "lock and fallback are noted as unsupported" lilomenu pass "2 LILO keys are ignored, for something dklilo does not do.*: lock fallback"
+image optmissing <<'C'
+image = /boot/no-such-kernel
+    label = test
+    optional
+C
+expect "a missing file of an optional entry is only a warning" optmissing pass "the entry is 'optional'"
+
 # ---- a filesystem with a journal to replay (FS-11) --------------------------
 image unclean <<'C'
 image = /boot/vmlinuz

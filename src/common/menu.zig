@@ -274,7 +274,7 @@ pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State)
 
     // Boot at once when nothing asks us to wait.
     const immediate = (cfg.timeout orelse 1) == 0 or (cfg.entries.len == 1 and !cfg.prompt and cfg.timeout != null);
-    if (immediate and !after_failure) return boot(cfg, sel, cmd_buf);
+    if (immediate and !after_failure and !bootGuarded(cfg, sel)) return boot(cfg, sel, cmd_buf);
 
     var remaining: ?u32 = if (after_failure) null else cfg.timeout; // tenths of a second
     var full = true; // redraw everything, or just the countdown line
@@ -284,7 +284,12 @@ pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State)
         switch (key) {
             .timeout => {
                 const r = remaining.?;
-                if (r <= 1) return boot(cfg, sel, cmd_buf);
+                if (r <= 1) {
+                    if (guardedBoot(con, cfg, sel)) return boot(cfg, sel, cmd_buf);
+                    remaining = null;
+                    full = true;
+                    continue;
+                }
                 remaining = r - 1;
                 full = false;
                 // Touch the screen only when the displayed second changes.
@@ -299,19 +304,51 @@ pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State)
         switch (key) {
             .up => sel = if (sel == 0) cfg.entries.len - 1 else sel - 1,
             .down => sel = (sel + 1) % cfg.entries.len,
-            .enter => return boot(cfg, sel, cmd_buf),
-            .char => |c| if (c == 'e' and cfg.entries[sel].kind == .linux) {
-                const guarded = state.secure_boot or (cfg.password != null and cfg.entries[sel].restricted);
-                if (!guarded or unlock(con, cfg)) {
+            .enter => if (guardedBoot(con, cfg, sel)) return boot(cfg, sel, cmd_buf),
+            .char => |c| if (cfg.single_key and c != 'e' and c != 'm' and singleKeyEntry(cfg, c) != null) {
+                sel = singleKeyEntry(cfg, c).?;
+                if (guardedBoot(con, cfg, sel)) return boot(cfg, sel, cmd_buf);
+            } else if (c == 'e' and cfg.entries[sel].kind == .linux) {
+                const hash = passwordFor(cfg, sel);
+                const guarded = state.secure_boot or (hash != null and cfg.entries[sel].restricted);
+                if (!guarded or unlock(con, cfg, hash)) {
                     if (edit(con, cfg, sel, cmd_buf)) |line| return .{ .boot = .{ .index = sel, .cmdline = line } };
                 }
             } else if (c == 'm') {
                 const guarded = state.secure_boot or cfg.password != null;
-                if (!guarded or unlock(con, cfg)) return .manual;
+                if (!guarded or unlock(con, cfg, cfg.password)) return .manual;
             },
             else => {},
         }
     }
+}
+
+/// The hash that guards entry `sel`: its own, else the global one.
+fn passwordFor(cfg: *const config.Config, sel: usize) ?[]const u8 {
+    return cfg.entries[sel].password orelse cfg.password;
+}
+
+/// Whether booting the entry as written asks for its password (`mandatory`).
+fn bootGuarded(cfg: *const config.Config, sel: usize) bool {
+    return cfg.entries[sel].mandatory and passwordFor(cfg, sel) != null;
+}
+
+/// Asks for the password if the entry needs one to boot. False: it was wrong.
+fn guardedBoot(con: Console, cfg: *const config.Config, sel: usize) bool {
+    if (!bootGuarded(cfg, sel)) return true;
+    return unlock(con, cfg, passwordFor(cfg, sel));
+}
+
+/// The one entry whose label starts with `c` (ignoring case), if there is
+/// exactly one: what `single-key` selects.
+fn singleKeyEntry(cfg: *const config.Config, c: u8) ?usize {
+    var found: ?usize = null;
+    for (cfg.entries, 0..) |e, i| {
+        if (e.label.len == 0 or std.ascii.toLower(e.label[0]) != std.ascii.toLower(c)) continue;
+        if (found != null) return null;
+        found = i;
+    }
+    return found;
 }
 
 fn boot(cfg: *const config.Config, sel: usize, cmd_buf: []u8) Result {
@@ -325,7 +362,7 @@ fn promptRow(con: Console, cfg: *const config.Config) u16 {
 
 /// Asks for the password. A wrong one is followed by a pause that typing
 /// cannot cut short.
-fn askPassword(con: Console, cfg: *const config.Config, row: u16) bool {
+fn askPassword(con: Console, hash: ?[]const u8, row: u16) bool {
     var pw: [max_password]u8 = undefined;
     defer std.crypto.secureZero(u8, &pw);
     var pw_len: usize = 0;
@@ -336,7 +373,7 @@ fn askPassword(con: Console, cfg: *const config.Config, row: u16) bool {
         con.moveTo(row + 1, 0);
         con.puts("Checking...");
         // No password at all means there is nothing to get wrong.
-        if (password.matches(cfg.password orelse return true, pw[0..pw_len])) return true;
+        if (password.matches(hash orelse return true, pw[0..pw_len])) return true;
     }
     con.moveTo(row + 1, 0);
     con.puts("Access denied.");
@@ -355,9 +392,9 @@ fn pause(con: Console, ticks: u32) void {
 
 /// For something that needs the password: asks for it, or if none is
 /// configured (which only Secure Boot makes a reason to be here), says so.
-fn unlock(con: Console, cfg: *const config.Config) bool {
+fn unlock(con: Console, cfg: *const config.Config, hash: ?[]const u8) bool {
     const row = promptRow(con, cfg);
-    if (cfg.password != null) return askPassword(con, cfg, row);
+    if (hash != null) return askPassword(con, hash, row);
     con.moveTo(row, 0);
     con.puts(locked_message);
     pause(con, locked_ticks);
@@ -372,7 +409,7 @@ pub fn unlockWithoutMenu(con: Console, cfg: ?*const config.Config, secure_boot: 
     const c = cfg orelse return false;
     if (c.password == null) return false;
     con.clear();
-    return askPassword(con, c, 0);
+    return askPassword(con, c.password, 0);
 }
 
 /// Edits the entry's command line (any password has been given). Returns the
@@ -601,6 +638,50 @@ test "restricted entries ask for the password" {
     var f2 = FakeConsole{ .keys = &good };
     const c2 = run(f2.con(), &cfg, &buf, .{}).?.boot;
     try testing.expectEqualStrings("root=/dev/x!", c2.cmdline);
+}
+
+test "a mandatory entry asks for the password to boot, also when the countdown ends" {
+    const pw_hash = "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"; // "password"
+    const text = "password = " ++ pw_hash ++ "\ntimeout = 20\nimage = /k\nlabel = k\nmandatory\nimage = /o\nlabel = o\nbypass\n";
+    var cfg = try config.parse(testing.allocator, text, null);
+    defer cfg.deinit();
+    var buf: [256]u8 = undefined;
+    // The countdown runs out on `k`: the password is asked; the right one boots.
+    const keys = @as([20]Key, @splat(.timeout)) ++ keysOf("password") ++ [_]Key{.enter};
+    var f = FakeConsole{ .keys = &keys };
+    try testing.expectEqual(@as(usize, 0), run(f.con(), &cfg, &buf, .{}).?.boot.index);
+    try testing.expect(std.mem.indexOf(u8, f.text[0..f.text_len], "Password:") != null);
+    // A wrong one does not boot; Down and Enter then boot the bypass entry
+    // without asking.
+    const bad = [_]Key{.enter} ++ keysOf("no") ++ [_]Key{.enter} ++ @as([denied_ticks]Key, @splat(.timeout)) ++ [_]Key{ .down, .enter };
+    var f2 = FakeConsole{ .keys = &bad };
+    try testing.expectEqual(@as(usize, 1), run(f2.con(), &cfg, &buf, .{}).?.boot.index);
+}
+
+test "an entry's own password guards it; the global one guards the rest" {
+    const own = "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"; // "password"
+    const other = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"; // "secret"
+    const text = "password = " ++ other ++ "\nimage = /a\nlabel = a\nmandatory\npassword = " ++ own ++ "\nimage = /b\nlabel = b\nmandatory\n";
+    var cfg = try config.parse(testing.allocator, text, null);
+    defer cfg.deinit();
+    var buf: [256]u8 = undefined;
+    const ka = keysOf("password") ++ [_]Key{.enter};
+    var fa = FakeConsole{ .keys = &([_]Key{.enter} ++ ka) };
+    try testing.expectEqual(@as(usize, 0), run(fa.con(), &cfg, &buf, .{ .after_failure = true }).?.boot.index);
+    const kb = [_]Key{.down} ++ [_]Key{.enter} ++ keysOf("secret") ++ [_]Key{.enter};
+    var fb = FakeConsole{ .keys = &kb };
+    try testing.expectEqual(@as(usize, 1), run(fb.con(), &cfg, &buf, .{ .after_failure = true }).?.boot.index);
+}
+
+test "single-key boots the entry whose label starts with the key" {
+    var cfg = try config.parse(testing.allocator, "single-key\nprompt\ntimeout = 600\nimage = /a\nlabel = linux\nimage = /b\nlabel = Windows\nimage = /c\nlabel = lite\n", null);
+    defer cfg.deinit();
+    var buf: [64]u8 = undefined;
+    var f = FakeConsole{ .keys = &[_]Key{.{ .char = 'w' }} };
+    try testing.expectEqual(@as(usize, 1), run(f.con(), &cfg, &buf, .{}).?.boot.index);
+    // 'l' starts two labels: nothing happens, and Enter boots the default.
+    var f2 = FakeConsole{ .keys = &[_]Key{ .{ .char = 'l' }, .enter } };
+    try testing.expectEqual(@as(usize, 0), run(f2.con(), &cfg, &buf, .{}).?.boot.index);
 }
 
 test "a loopback ISO entry tells the kernel where the ISO is" {

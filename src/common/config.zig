@@ -39,8 +39,15 @@ pub const Diagnostic = struct {
 
     pub const Ignored = struct {
         key: []const u8,
-        /// Kept for the graphics menu, which doesn't exist yet.
-        reserved: bool,
+        kind: enum {
+            /// LILO's installer: not needed.
+            installer,
+            /// Needs something dklilo doesn't do (writing to the disk, or
+            /// telling a real PC from a virtual one).
+            unsupported,
+            /// Kept for the graphics menu, which doesn't exist yet.
+            reserved,
+        },
     };
 
     pub const Warning = struct { line: usize, key: []const u8, kind: enum { repeated, ignored_value, root_current } };
@@ -52,11 +59,11 @@ pub const Diagnostic = struct {
         d.warning_count += 1;
     }
 
-    fn noteIgnored(self: ?*Diagnostic, key: []const u8, reserved: bool) void {
+    fn noteIgnored(self: ?*Diagnostic, key: []const u8, kind: @FieldType(Ignored, "kind")) void {
         const d = self orelse return;
         for (d.ignoredSlice()) |i| if (std.mem.eql(u8, i.key, key)) return;
         if (d.ignored_count == d.ignored.len) return;
-        d.ignored[d.ignored_count] = .{ .key = key, .reserved = reserved };
+        d.ignored[d.ignored_count] = .{ .key = key, .kind = kind };
         d.ignored_count += 1;
     }
 
@@ -70,6 +77,11 @@ pub const Diagnostic = struct {
 };
 
 pub const EntryKind = enum { linux, chain };
+
+/// What an entry asks of the password: LILO's `bypass` (and `restricted = no`)
+/// is `open`; `restricted` asks for it only to change the command line;
+/// `mandatory` also asks to boot.
+pub const Access = enum { unset, open, restricted, mandatory };
 
 pub const Serial = struct { port: u8, baud: u32 };
 
@@ -85,7 +97,18 @@ pub const Entry = struct {
     /// `iso =`: an ISO file (on the entry's volume) that `image` and `initrd`
     /// are read from. The kernel is told where the file is.
     iso: ?[]const u8 = null,
+    /// Derived from `access` when the file has been read: the password guards
+    /// editing the command line.
     restricted: bool = false,
+    /// The password guards booting the entry at all.
+    mandatory: bool = false,
+    access: Access = .unset,
+    /// The entry's own password hash; else the global one counts.
+    password: ?[]const u8 = null,
+    /// `alias=`: a second name `default` may use, and `single-key` ignores.
+    alias: ?[]const u8 = null,
+    /// `optional`: `dklilo check` only warns when its files are missing.
+    optional: bool = false,
     /// `read-only` (true) or `read-write` (false): passed as `ro` or `rw`.
     read_only: ?bool = null,
     /// `vga=`: `normal`, `ext`, `ask` or a number, passed as `vga=`.
@@ -109,6 +132,8 @@ pub const Defaults = struct {
     read_only: ?bool = null,
     vga: ?[]const u8 = null,
     ramdisk_kib: ?u32 = null,
+    access: Access = .unset,
+    optional: bool = false,
 };
 
 pub const Resolution = struct { width: u32, height: u32 };
@@ -119,6 +144,9 @@ pub const Config = struct {
     timeout: ?u32 = null,
     default: ?[]const u8 = null,
     prompt: bool = false,
+    /// `single-key`: a key that is the first letter of exactly one label
+    /// boots that entry.
+    single_key: bool = false,
     serial: ?Serial = null,
     /// The password's hash, in either form `password.zig` describes.
     password: ?[]const u8 = null,
@@ -143,9 +171,7 @@ pub const Config = struct {
 
     /// Index of the entry to boot by default: `default`, else the first.
     pub fn defaultIndex(self: *const Config) usize {
-        if (self.default) |d| for (self.entries, 0..) |e, i| {
-            if (std.mem.eql(u8, e.label, d)) return i;
-        };
+        if (self.default) |d| return self.find(d) orelse 0;
         return 0;
     }
 
@@ -154,11 +180,16 @@ pub const Config = struct {
     /// manual prompt with no password at all, whereas a value nothing matches
     /// keeps everything it guards locked. `dklilo check` reports it.
     pub fn passwordUsable(self: *const Config) bool {
-        return password.isUsable(self.password orelse return true);
+        if (self.password) |p| if (!password.isUsable(p)) return false;
+        for (self.entries) |e| if (e.password) |p| if (!password.isUsable(p)) return false;
+        return true;
     }
 
     pub fn find(self: *const Config, label: []const u8) ?usize {
-        for (self.entries, 0..) |e, i| if (std.mem.eql(u8, e.label, label)) return i;
+        for (self.entries, 0..) |e, i| {
+            if (std.mem.eql(u8, e.label, label)) return i;
+            if (e.alias) |a| if (std.mem.eql(u8, a, label)) return i;
+        }
         return null;
     }
 };
@@ -217,6 +248,14 @@ pub const lilo_ignored = [_][]const u8{
     "el-torito-bootable-CD",
 };
 
+/// LILO keys for things dklilo doesn't do: `lock` and `fallback` store a
+/// command line on the disk (dklilo never writes to it); the others depend on
+/// telling a PC with a keyboard from a headless one, or a real machine from
+/// VMware. Accepted, with or without a value, and do nothing.
+pub const lilo_unsupported = [_][]const u8{
+    "lock", "fallback", "nokbdefault", "nokbdisable", "vmdefault", "vmwarn", "vmdisable",
+};
+
 /// LILO's graphics-menu keys: accepted and without effect until dklilo has a
 /// graphics menu.
 pub const lilo_reserved = [_][]const u8{ "bitmap", "bmp-colors", "bmp-table", "bmp-timer", "bmp-retain" };
@@ -227,7 +266,7 @@ fn inList(list: []const []const u8, key: []const u8) bool {
 }
 
 /// Keys that may be given once, globally or once per entry.
-const single_keys = [_][]const u8{ "timeout", "delay", "default", "password", "serial", "resolution", "label", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
+const single_keys = [_][]const u8{ "timeout", "delay", "default", "password", "serial", "resolution", "label", "alias", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
 
 /// Whether a line is continued on the next one: it ends in a backslash and is
 /// not a comment.
@@ -301,17 +340,25 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
             cfg.prompt = flag(diag, line_no, key, value);
             continue;
         }
-        if (std.mem.eql(u8, key, "restricted")) {
-            if (entries.items.len == 0) return error.MisplacedKey;
-            entries.items[entries.items.len - 1].restricted = flag(diag, line_no, key, value);
+        if (std.mem.eql(u8, key, "single-key")) {
+            if (entries.items.len != 0) return error.MisplacedKey;
+            cfg.single_key = flag(diag, line_no, key, value);
             continue;
         }
-        if (inList(&lilo_ignored, key)) {
-            Diagnostic.noteIgnored(diag, key, false);
+        if (std.mem.eql(u8, key, "optional")) {
+            const on = flag(diag, line_no, key, value);
+            if (entries.items.len == 0) cfg.defaults.optional = on else entries.items[entries.items.len - 1].optional = on;
             continue;
         }
-        if (inList(&lilo_reserved, key)) {
-            Diagnostic.noteIgnored(diag, key, true);
+        if (std.mem.eql(u8, key, "restricted") or std.mem.eql(u8, key, "mandatory") or std.mem.eql(u8, key, "bypass")) {
+            const on = flag(diag, line_no, key, value);
+            const a: Access = if (!on or key[0] == 'b') .open else if (key[0] == 'r') .restricted else .mandatory;
+            if (entries.items.len == 0) {
+                if (key[0] == 'b') return error.MisplacedKey;
+                cfg.defaults.access = a;
+            } else {
+                entries.items[entries.items.len - 1].access = a;
+            }
             continue;
         }
         if (std.mem.eql(u8, key, "read-only") or std.mem.eql(u8, key, "read-write")) {
@@ -324,6 +371,18 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
                 if (e.kind != .linux) return error.MisplacedKey;
                 e.read_only = v;
             }
+            continue;
+        }
+        if (inList(&lilo_ignored, key)) {
+            Diagnostic.noteIgnored(diag, key, .installer);
+            continue;
+        }
+        if (inList(&lilo_unsupported, key)) {
+            Diagnostic.noteIgnored(diag, key, .unsupported);
+            continue;
+        }
+        if (inList(&lilo_reserved, key)) {
+            Diagnostic.noteIgnored(diag, key, .reserved);
             continue;
         }
         if (!has_value) return error.Syntax;
@@ -406,6 +465,12 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
         } else if (std.mem.eql(u8, key, "addappend")) {
             if (e.kind != .linux) return error.MisplacedKey;
             e.addappend = value;
+        } else if (std.mem.eql(u8, key, "password")) {
+            if (value.len != 64 and !std.mem.startsWith(u8, value, password.prefix)) return error.Syntax;
+            e.password = value;
+        } else if (std.mem.eql(u8, key, "alias")) {
+            if (value.len == 0) return error.MissingValue;
+            e.alias = value;
         } else if (std.mem.eql(u8, key, "literal")) {
             if (e.kind != .linux) return error.MisplacedKey;
             e.literal = value;
@@ -436,6 +501,10 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
     if (cfg.timeout == null) cfg.timeout = delay;
     const df = cfg.defaults;
     for (cfg.entries) |*e| {
+        if (e.access == .unset) e.access = if (df.access == .unset) .open else df.access;
+        e.restricted = e.access != .open;
+        e.mandatory = e.access == .mandatory;
+        if (df.optional) e.optional = true;
         if (e.kind != .linux) continue;
         if (e.root == null) e.root = df.root;
         if (e.append == null) e.append = df.append;
@@ -448,10 +517,18 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
     // Labels must be unique, and `default` must name one.
     for (cfg.entries, 0..) |e, i| {
         for (cfg.entries[0..i]) |prev| {
-            if (std.mem.eql(u8, prev.label, e.label)) {
+            const clash = std.mem.eql(u8, prev.label, e.label) or
+                (e.alias != null and (std.mem.eql(u8, prev.label, e.alias.?) or
+                    (prev.alias != null and std.mem.eql(u8, prev.alias.?, e.alias.?)))) or
+                (prev.alias != null and std.mem.eql(u8, prev.alias.?, e.label));
+            if (clash) {
                 if (diag) |d| d.line = e.line;
                 return error.DuplicateLabel;
             }
+        }
+        if (e.alias != null and std.mem.eql(u8, e.alias.?, e.label)) {
+            if (diag) |d| d.line = e.line;
+            return error.DuplicateLabel;
         }
     }
     if (cfg.default) |d| if (cfg.find(d) == null) return error.UnknownDefault;
@@ -512,14 +589,14 @@ fn finishEntry(
 }
 
 fn isEntryKey(k: []const u8) bool {
-    inline for (.{ "label", "root", "append", "addappend", "literal", "vga", "ramdisk", "read-only", "read-write", "initrd", "subvol", "iso", "restricted" }) |n| {
+    inline for (.{ "label", "root", "append", "addappend", "literal", "vga", "ramdisk", "read-only", "read-write", "initrd", "subvol", "iso", "restricted", "mandatory", "bypass", "alias" }) |n| {
         if (std.mem.eql(u8, k, n)) return true;
     }
     return false;
 }
 
 fn isGlobalKey(k: []const u8) bool {
-    inline for (.{ "timeout", "default", "delay", "prompt", "serial", "password", "resolution" }) |n| {
+    inline for (.{ "timeout", "default", "delay", "prompt", "single-key", "serial", "password", "resolution" }) |n| {
         if (std.mem.eql(u8, k, n)) return true;
     }
     return false;
@@ -588,9 +665,9 @@ test "ignored keys are listed once each, and graphics keys marked reserved" {
     const got = d.ignoredSlice();
     try testing.expectEqual(@as(usize, 3), got.len);
     try testing.expectEqualStrings("map", got[0].key);
-    try testing.expect(!got[0].reserved);
+    try testing.expect(got[0].kind == .installer);
     try testing.expectEqualStrings("bitmap", got[2].key);
-    try testing.expect(got[2].reserved);
+    try testing.expect(got[2].kind == .reserved);
 }
 
 test "global kernel settings are defaults for every entry" {
@@ -651,6 +728,31 @@ test "a backslash joins lines; root = current passes no root" {
     try testing.expectEqual(@as(?[]const u8, null), c.entries[0].root);
     try testing.expectEqual(@as(usize, 1), d.warningSlice().len);
     try testing.expectEqual(@as(usize, 4), d.warningSlice()[0].line);
+}
+
+test "alias, single-key, password levels and optional" {
+    const h = "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8";
+    const text = "single-key\nrestricted\noptional\ndefault = old\npassword = " ++ h ++
+        "\nimage = /a\nlabel = new\nalias = old\nimage = /b\nlabel = b\nbypass\nmandatory = no\nimage = /c\nlabel = c\nmandatory\npassword = " ++ h ++ "\n";
+    var c = try parse(testing.allocator, text, null);
+    defer c.deinit();
+    try testing.expect(c.single_key);
+    try testing.expectEqual(@as(usize, 0), c.defaultIndex());
+    try testing.expectEqual(@as(?usize, 0), c.find("old"));
+    try testing.expect(c.entries[0].restricted and !c.entries[0].mandatory and c.entries[0].optional);
+    try testing.expect(!c.entries[1].restricted);
+    try testing.expect(c.entries[2].mandatory and c.entries[2].restricted and c.entries[2].password != null);
+    try testing.expectError(error.DuplicateLabel, parse(testing.allocator, "image = /a\nlabel = a\nimage = /b\nlabel = b\nalias = a\n", null));
+    try testing.expectError(error.MisplacedKey, parse(testing.allocator, "bypass\n", null));
+    try testing.expectError(error.MisplacedKey, parse(testing.allocator, "image = /a\nsingle-key\n", null));
+}
+
+test "keys that need the disk or the machine are accepted and noted" {
+    var d = Diagnostic{};
+    var c = try parse(testing.allocator, "nokbdefault = a\nimage = /a\nlabel = a\nlock\nfallback = \"single\"\nvmwarn\n", &d);
+    defer c.deinit();
+    try testing.expectEqual(@as(usize, 4), d.ignoredSlice().len);
+    try testing.expect(d.ignoredSlice()[0].kind == .unsupported);
 }
 
 test "resolution key" {

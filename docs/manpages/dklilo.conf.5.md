@@ -57,6 +57,12 @@ an ISO written to a stick).
 :   Always show the menu. Without it, a configuration with a single entry
     and a `timeout` boots that entry without showing the menu.
 
+`single-key`
+:   A key that is the first letter of exactly one label (case ignored)
+    boots that entry. `e` and `m` keep their meaning, so an entry starting
+    with either must be chosen with the arrow keys. `dklilo check` warns about
+    labels that share a first letter.
+
 `serial = PORT,BAUD`
 :   Parsed, but not used: the BIOS loader always uses COM1 at 115200 8N1, and
     the UEFI loader the firmware's console.
@@ -112,6 +118,10 @@ replaces a global one, as in LILO, while `addappend` adds to whichever
     to chainload. On UEFI, any other value is the path of an EFI application
     on a FAT volume.
 
+`alias = NAME`
+:   A second name for the entry. `default` may use it. It must differ from
+    every label and alias.
+
 `label = NAME`
 :   The name shown in the menu. Must be unique. Default: the file name of
     `image`, or the `other` target.
@@ -165,8 +175,29 @@ The command line is built in this order: `root=`, `ro` or `rw`, `vga=`,
     under the top-level subvolume. Default: the filesystem's default subvolume.
 
 `restricted`
-:   Editing this entry's command line needs `password`. Without a `password`
-    it does nothing.
+:   Editing this entry's command line needs the password. Without a
+    `password` it does nothing. Before the first entry it applies to every
+    entry that doesn't say otherwise; `restricted = no` turns it off.
+
+`mandatory`
+:   Booting the entry needs the password, even as written, and also when its
+    countdown ends: the menu then asks. Implies `restricted`. Before the first
+    entry it applies to every entry. It needs a `password` to do anything.
+
+`bypass`
+:   No password for this entry: neither to boot nor to edit it (but
+    `m`, and Secure Boot's rules, still apply). It is for the entries that
+    a global `restricted` or `mandatory` would otherwise guard. Entries only.
+
+`password = HASH`
+:   A password of this entry's own, in the same form as the global one, used
+    instead of the global one for `restricted` and `mandatory`.
+
+`optional`
+:   `dklilo check` only warns when this entry's files are missing, and the
+    configuration still passes. LILO leaves such an entry out of its map; the
+    loader here shows it and fails when it is chosen. Before the first entry,
+    it applies to all.
 
 ## PATHS
 
@@ -198,7 +229,8 @@ Up/Down choose an entry and Enter boots it; a list too long for the screen
 scrolls. `e` edits the kernel command line on a screen of its own
 (Enter boots, Esc goes back), where a long line wraps onto further rows and
 scrolls once it fills them; Left, Right, Up, Down, Home and End move in it.
-For a `restricted` entry it asks for the password first. `m` boots a kernel by hand: it asks for the kernel's path and a
+For a `restricted` entry it asks for the password first, and a `mandatory`
+entry asks for it before it boots. `m` boots a kernel by hand: it asks for the kernel's path and a
 command line, after the password if one is configured. Any key stops the
 countdown. The menu appears on the screen and on the serial port at the same
 time.
@@ -218,6 +250,13 @@ need: `map`, `backup`, `force-backup`, `compact`, `install`, `fix-table`,
 `suppress-boot-time-BIOS-data`, `noraid`, `raid-extra-boot`, `nodevcache` and
 `el-torito-bootable-CD`. `dklilo check` lists the ones a file uses, once each;
 the loader says nothing.
+
+These LILO keys are accepted, anywhere in the file and with or without a
+value, and also do nothing, for things dklilo doesn't do: `lock` and
+`fallback` store a command line on the disk, which dklilo never writes to;
+`nokbdefault`, `nokbdisable`, `vmdefault`, `vmwarn` and `vmdisable` depend on
+telling a PC with a keyboard, or a real machine, from a headless or virtual
+one. `dklilo check` lists them on a line of their own.
 
 `bitmap`, `bmp-colors`, `bmp-table`, `bmp-timer` and `bmp-retain` belong to
 LILO's graphics menu, which dklilo does not have yet. They are accepted and

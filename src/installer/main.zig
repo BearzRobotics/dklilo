@@ -1200,22 +1200,21 @@ fn check(args: []const [:0]const u8) !u8 {
 /// Checks the configuration `text`. `on_device` is the volume it was read from
 /// with `--device`. Without, it belongs to this machine, on partition
 /// `partition_number` of the first disk of `set` (null for the whole disk).
-/// One line each for the LILO keys that were read and do nothing.
+/// One line for each kind of LILO key that was read and does nothing.
 fn printIgnored(diag: *const common.config.Diagnostic) void {
-    var plain: usize = 0;
-    var reserved: usize = 0;
-    for (diag.ignoredSlice()) |i| {
-        if (i.reserved) reserved += 1 else plain += 1;
-    }
-    for ([_]bool{ false, true }) |want_reserved| {
-        const n = if (want_reserved) reserved else plain;
-        if (n == 0) continue;
-        if (want_reserved) {
-            out("note: LILO graphics-menu keys, accepted but without effect (dklilo has no graphics menu yet):", .{});
-        } else {
-            out("note: {d} LILO installer key{s} ignored, not needed by dklilo:", .{ n, if (n == 1) " is" else "s are" });
+    const Kind = @FieldType(common.config.Diagnostic.Ignored, "kind");
+    for ([_]Kind{ .installer, .unsupported, .reserved }) |kind| {
+        var n: usize = 0;
+        for (diag.ignoredSlice()) |i| {
+            if (i.kind == kind) n += 1;
         }
-        for (diag.ignoredSlice()) |i| if (i.reserved == want_reserved) out(" {s}", .{i.key});
+        if (n == 0) continue;
+        switch (kind) {
+            .installer => out("note: {d} LILO installer key{s} ignored, not needed by dklilo:", .{ n, if (n == 1) " is" else "s are" }),
+            .unsupported => out("note: {d} LILO key{s} ignored, for something dklilo does not do (writing to the disk, or telling machines apart):", .{ n, if (n == 1) " is" else "s are" }),
+            .reserved => out("note: LILO graphics-menu keys, accepted but without effect (dklilo has no graphics menu yet):", .{}),
+        }
+        for (diag.ignoredSlice()) |i| if (i.kind == kind) out(" {s}", .{i.key});
         out("\n", .{});
     }
 }
@@ -1273,12 +1272,27 @@ fn checkText(
         out("warn: password: an unsalted SHA-256 hash is quick to guess; `dklilo password` makes a better one\n", .{});
     };
     var any_restricted = false;
-    for (cfg.entries) |e| if (e.restricted) {
-        any_restricted = true;
-        if (cfg.password == null) out("warn: {s}: 'restricted' without a 'password' protects nothing\n", .{e.label});
-    };
+    for (cfg.entries) |e| {
+        if (e.restricted) {
+            any_restricted = true;
+            if (cfg.password == null and e.password == null) out("warn: {s}: 'restricted' or 'mandatory' without a 'password' protects nothing\n", .{e.label});
+        }
+        if (e.password) |hash| if (common.password.isUnsalted(hash)) {
+            out("warn: {s}: password: an unsalted SHA-256 hash is quick to guess; `dklilo password` makes a better one\n", .{e.label});
+        };
+    }
     if (cfg.password != null and !any_restricted) {
         out("warn: password: no entry is 'restricted', so entries can be booted and edited without it\n", .{});
+    }
+    if (cfg.single_key) {
+        for (cfg.entries, 0..) |e, i| {
+            const c = std.ascii.toLower(e.label[0]);
+            if (c == 'e' or c == 'm') out("warn: {s}: with single-key, 'e' and 'm' keep their meaning, so this entry's first letter doesn't select it\n", .{e.label});
+            for (cfg.entries[0..i]) |prev| if (std.ascii.toLower(prev.label[0]) == c) {
+                out("warn: {s}: single-key: starts with the same letter as {s}, so neither can be chosen by it\n", .{ e.label, prev.label });
+                break;
+            };
+        }
     }
     for (cfg.entries) |e| {
         // One byte more than the loaders have room for shows what doesn't fit.
@@ -1303,8 +1317,8 @@ fn checkText(
             sub = null;
             out("ok:   {s}: iso {s}\n", .{ e.label, iso });
         }
-        problems += checkFile(set, vol, e.label, .image, e.target, sub);
-        for (e.initrds) |ir| problems += checkFile(set, vol, e.label, .initrd, ir, sub);
+        problems += checkFile(set, vol, e.label, .image, e.target, sub, e.optional);
+        for (e.initrds) |ir| problems += checkFile(set, vol, e.label, .initrd, ir, sub, e.optional);
         if (e.root) |r| {
             if ((std.mem.startsWith(u8, r, "LABEL=") or std.mem.startsWith(u8, r, "UUID=")) and e.initrds.len == 0) {
                 out("warn: {s}: root={s} needs an initramfs to be resolved (PARTUUID= works without)\n", .{ e.label, r });
@@ -1385,8 +1399,12 @@ fn usesVolumePrefix(cfg: common.config.Config) bool {
 }
 
 /// Checks one file of an entry; returns the number of problems.
-fn checkFile(set: *common.volumes.Set, def: *common.volumes.Volume, label: []const u8, what: enum { image, initrd }, spec: []const u8, subvol: ?[]const u8) u32 {
+fn checkFile(set: *common.volumes.Set, def: *common.volumes.Volume, label: []const u8, what: enum { image, initrd }, spec: []const u8, subvol: ?[]const u8, optional: bool) u32 {
     var o = set.openFile(def, spec, subvol) catch |e| {
+        if (optional) {
+            out("warn: {s}: {t} {s}: {s} (the entry is 'optional')\n", .{ label, what, spec, @errorName(e) });
+            return 0;
+        }
         err("FAIL: {s}: {t} {s}: {s}\n", .{ label, what, spec, @errorName(e) });
         return 1;
     };
