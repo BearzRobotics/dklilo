@@ -72,6 +72,32 @@ software RAID, btrfs RAID0/5/6, NTFS/XFS readers, network boot, Multiboot,
 - **UEFI:** Secure Boot off, or the loader and kernels signed with a key the
   firmware trusts ([docs/secure-boot.md](docs/secure-boot.md)).
 
+## Upgrading from 0.0.6
+
+Install the new `dklilo`, then run the same `install-bios` or `install-uefi`
+command again. New in 0.0.7: **an old `lilo.conf` can be used**
+([dklilo.conf(5)](docs/manpages/dklilo.conf.5.md), section LILO COMPATIBILITY;
+the plan is [docs/roadmap-lilo-compat.md](docs/roadmap-lilo-compat.md)).
+
+- LILO's installer keys (`map`, `lba32`, `install`, `compact`, ...) are
+  accepted and ignored instead of making the file unusable. `dklilo check`
+  lists them, and the LILO keys dklilo can't honour (`lock`, `fallback`,
+  `change`, ...), once each.
+- Kernel keys: `read-only`, `read-write`, `vga`, `ramdisk`, `addappend`,
+  `literal`, `delay`, `root = current`, a line ending in `\` joins the next,
+  and `root`, `append`, `vga`, `ramdisk` and `read-only`/`read-write` before
+  the first entry are defaults for every entry.
+- Menu keys: `alias`, `single-key`, `mandatory`, `bypass`, a global
+  `restricted`, a `password` for one entry, `optional`, `unattended`,
+  `nowarn`, `message`, `menu-title` and `menu-scheme` (colours; no border
+  yet).
+- Installer: `install-bios --config FILE` takes the disk from `boot =`.
+- BIOS chainloading: `boot-as`, `master-boot` and `map-drive` with `to`
+  redirect BIOS drive codes for the system that is started.
+- `resolution = WxH` (UEFI) was added in 0.0.6.
+- The graphics menu keys (`bitmap`, `bmp-*`) are accepted and do nothing yet.
+- The UEFI loaders grew by about 10%; the limit for each is now 640 KiB.
+
 ## Upgrading from 0.0.5
 
 Install the new `dklilo`, then run the same `install-bios` or `install-uefi`
@@ -194,9 +220,12 @@ Disks can be named as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX`, or any
 ## Configuration
 
 The syntax follows LILO: `key = value`, `#` for comments, and `image` or
-`other` start a new entry. Global keys are `timeout`, `default`, `prompt`,
-`serial` and `password`. Entry keys are `image`, `label`, `root`, `append`,
-`initrd` (repeatable), `subvol`, `iso`, `other` and `restricted`.
+`other` start a new entry. The commonest global keys are `timeout`, `default`,
+`prompt`, `message`, `menu-title`, `serial` and `password`; the commonest entry
+keys are `image`, `label`, `root`, `append`, `initrd` (repeatable), `subvol`,
+`iso`, `other` and `restricted`. Most of LILO's keys work, and the rest are
+accepted and ignored, so an old `lilo.conf` loads: see
+[dklilo.conf(5)](docs/manpages/dklilo.conf.5.md).
 
 A path without a prefix refers to the filesystem the config was read from.
 `LABEL=`, `UUID=` and `PARTUUID=` prefixes select another one, for example
