@@ -32,6 +32,17 @@ pub const Diagnostic = struct {
     warnings: [8]Warning = undefined,
     warning_count: usize = 0,
 
+    /// LILO keys that were accepted and have no effect, for `dklilo check`,
+    /// each named once.
+    ignored: [32]Ignored = undefined,
+    ignored_count: usize = 0,
+
+    pub const Ignored = struct {
+        key: []const u8,
+        /// Kept for the graphics menu, which doesn't exist yet.
+        reserved: bool,
+    };
+
     pub const Warning = struct { line: usize, key: []const u8, kind: enum { repeated, ignored_value } };
 
     fn warn(self: ?*Diagnostic, w: Warning) void {
@@ -39,6 +50,18 @@ pub const Diagnostic = struct {
         if (d.warning_count == d.warnings.len) return;
         d.warnings[d.warning_count] = w;
         d.warning_count += 1;
+    }
+
+    fn noteIgnored(self: ?*Diagnostic, key: []const u8, reserved: bool) void {
+        const d = self orelse return;
+        for (d.ignoredSlice()) |i| if (std.mem.eql(u8, i.key, key)) return;
+        if (d.ignored_count == d.ignored.len) return;
+        d.ignored[d.ignored_count] = .{ .key = key, .reserved = reserved };
+        d.ignored_count += 1;
+    }
+
+    pub fn ignoredSlice(self: *const Diagnostic) []const Ignored {
+        return self.ignored[0..self.ignored_count];
     }
 
     pub fn warningSlice(self: *const Diagnostic) []const Warning {
@@ -150,6 +173,30 @@ fn flag(diag: ?*Diagnostic, line: usize, key: []const u8, value: []const u8) boo
     return true;
 }
 
+/// LILO keys that describe how LILO installs itself (its map file, the boot
+/// sector and BIOS disk geometry, RAID and device handling). dklilo reads
+/// filesystems itself and has no use for them, so they are accepted, with or
+/// without a value, anywhere in the file, and do nothing.
+pub const lilo_ignored = [_][]const u8{
+    "map",                          "backup",                 "force-backup",
+    "compact",                      "install",                "fix-table",
+    "ignore-table",                 "change-rules",           "lba32",
+    "linear",                       "geometric",              "disk",
+    "disktab",                      "bios-passes-dl",         "large-memory",
+    "static-BIOS-codes",            "suppress-boot-time-BIOS-data",
+    "noraid",                       "raid-extra-boot",        "nodevcache",
+    "el-torito-bootable-CD",
+};
+
+/// LILO's graphics-menu keys: accepted and without effect until dklilo has a
+/// graphics menu.
+pub const lilo_reserved = [_][]const u8{ "bitmap", "bmp-colors", "bmp-table", "bmp-timer", "bmp-retain" };
+
+fn inList(list: []const []const u8, key: []const u8) bool {
+    for (list) |k| if (std.mem.eql(u8, k, key)) return true;
+    return false;
+}
+
 /// Keys that may be given once, globally or once per entry.
 const single_keys = [_][]const u8{ "timeout", "default", "password", "serial", "resolution", "label", "root", "append", "subvol", "iso" };
 
@@ -191,6 +238,14 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
         if (std.mem.eql(u8, key, "restricted")) {
             if (entries.items.len == 0) return error.MisplacedKey;
             entries.items[entries.items.len - 1].restricted = flag(diag, line_no, key, value);
+            continue;
+        }
+        if (inList(&lilo_ignored, key)) {
+            Diagnostic.noteIgnored(diag, key, false);
+            continue;
+        }
+        if (inList(&lilo_reserved, key)) {
+            Diagnostic.noteIgnored(diag, key, true);
             continue;
         }
         if (!has_value) return error.Syntax;
@@ -344,6 +399,41 @@ pub fn specPath(spec: []const u8) []const u8 {
 }
 
 const testing = std.testing;
+
+test "LILO installer keys are accepted anywhere" {
+    const text =
+        \\map = /boot/map
+        \\lba32
+        \\compact
+        \\bitmap = /boot/b.bmp
+        \\bmp-colors = 1,,0,2,,0
+        \\timeout = 5
+        \\image = /k
+        \\label = a
+        \\lba32
+        \\map = /x
+        \\
+    ;
+    var d = Diagnostic{};
+    var c = try parse(testing.allocator, text, &d);
+    defer c.deinit();
+    try testing.expectEqual(@as(?u32, 5), c.timeout);
+    try testing.expectEqual(@as(usize, 1), c.entries.len);
+    // `boot` is a real key from a later batch; until then it is unknown.
+    try testing.expectError(error.UnknownKey, parse(testing.allocator, "boot = /dev/sda\n", null));
+}
+
+test "ignored keys are listed once each, and graphics keys marked reserved" {
+    var d = Diagnostic{};
+    var c = try parse(testing.allocator, "map = /m\nlba32\nbitmap = /b\nimage = /k\nmap = /n\n", &d);
+    defer c.deinit();
+    const got = d.ignoredSlice();
+    try testing.expectEqual(@as(usize, 3), got.len);
+    try testing.expectEqualStrings("map", got[0].key);
+    try testing.expect(!got[0].reserved);
+    try testing.expectEqualStrings("bitmap", got[2].key);
+    try testing.expect(got[2].reserved);
+}
 
 test "resolution key" {
     var c = try parse(testing.allocator, "resolution = 1280x720\nimage = /k\nlabel = a\n", null);

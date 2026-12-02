@@ -175,6 +175,21 @@ expect "a /dev name is warned about" devname pass "disk name .* is not checked"
 disk_with nowindows 'other = windows'
 expect "a Windows entry with no Windows in sight is warned about" nowindows pass "no Windows"
 
+# ---- an old lilo.conf ------------------------------------------------------
+image lilokeys <<'C'
+map = /boot/map
+lba32
+compact
+bitmap = /boot/lilo.bmp
+bmp-colors = 1,,0,2,,0
+timeout = 50
+image = /boot/vmlinuz
+    label = linux
+    lba32
+C
+expect "LILO installer keys are accepted and listed once" lilokeys pass "3 LILO installer keys are ignored, not needed by dklilo: map lba32 compact"
+expect "LILO graphics keys are listed as reserved" lilokeys pass "graphics-menu keys.*bitmap bmp-colors"
+
 # ---- a filesystem with a journal to replay (FS-11) --------------------------
 image unclean <<'C'
 image = /boot/vmlinuz

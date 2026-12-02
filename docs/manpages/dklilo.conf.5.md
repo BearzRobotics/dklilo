@@ -172,6 +172,27 @@ time.
 After a boot fails, or returns to the loader, the menu is shown and waits for a
 key, even if the configuration would boot without it.
 
+## LILO COMPATIBILITY
+
+A `lilo.conf` can be used as a start. The syntax is the same, and these LILO
+keys are accepted anywhere in the file, with or without a value, and do
+nothing, because they describe how LILO installs itself (its map file, boot
+sector, BIOS disk geometry, RAID and device handling), which dklilo does not
+need: `map`, `backup`, `force-backup`, `compact`, `install`, `fix-table`,
+`ignore-table`, `change-rules`, `lba32`, `linear`, `geometric`, `disk`,
+`disktab`, `bios-passes-dl`, `large-memory`, `static-BIOS-codes`,
+`suppress-boot-time-BIOS-data`, `noraid`, `raid-extra-boot`, `nodevcache` and
+`el-torito-bootable-CD`. `dklilo check` lists the ones a file uses, once each;
+the loader says nothing.
+
+`bitmap`, `bmp-colors`, `bmp-table`, `bmp-timer` and `bmp-retain` belong to
+LILO's graphics menu, which dklilo does not have yet. They are accepted and
+do nothing, so that a file written for it keeps working when it arrives.
+
+Any other key that is not described on this page makes the file unusable
+(`dklilo check` names the line), as before. The plan for the rest of LILO's
+keys is in `docs/roadmap-lilo-compat.md`.
+
 ## SECURE BOOT
 
 With UEFI Secure Boot on, `e` (on any entry, `restricted` or not) and `m`

@@ -1200,6 +1200,26 @@ fn check(args: []const [:0]const u8) !u8 {
 /// Checks the configuration `text`. `on_device` is the volume it was read from
 /// with `--device`. Without, it belongs to this machine, on partition
 /// `partition_number` of the first disk of `set` (null for the whole disk).
+/// One line each for the LILO keys that were read and do nothing.
+fn printIgnored(diag: *const common.config.Diagnostic) void {
+    var plain: usize = 0;
+    var reserved: usize = 0;
+    for (diag.ignoredSlice()) |i| {
+        if (i.reserved) reserved += 1 else plain += 1;
+    }
+    for ([_]bool{ false, true }) |want_reserved| {
+        const n = if (want_reserved) reserved else plain;
+        if (n == 0) continue;
+        if (want_reserved) {
+            out("note: LILO graphics-menu keys, accepted but without effect (dklilo has no graphics menu yet):", .{});
+        } else {
+            out("note: {d} LILO installer key{s} ignored, not needed by dklilo:", .{ n, if (n == 1) " is" else "s are" });
+        }
+        for (diag.ignoredSlice()) |i| if (i.reserved == want_reserved) out(" {s}", .{i.key});
+        out("\n", .{});
+    }
+}
+
 fn checkText(
     set: *common.volumes.Set,
     disks: *Disks,
@@ -1243,6 +1263,7 @@ fn checkText(
         .repeated => out("warn: line {d}: '{s}' is given again; the last one counts\n", .{ w.line, w.key }),
         .ignored_value => out("warn: line {d}: part of the value of '{s}' is ignored\n", .{ w.line, w.key }),
     };
+    printIgnored(&diag);
     var problems: u32 = 0;
     if (!cfg.passwordUsable()) {
         err("FAIL: password is not a hash that any password can match (see `dklilo password`)\n", .{});
