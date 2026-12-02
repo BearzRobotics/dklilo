@@ -386,6 +386,13 @@ fn reportProbeErrors(set: *common.volumes.Set, c: common.console.Console) void {
     if (any) _ = c.getKey(5000);
 }
 
+/// The text of `message`, or nothing if there is none or it can't be read.
+fn readMessage(set: *common.volumes.Set, vol: *common.volumes.Volume, cfg: *const common.config.Config) []const u8 {
+    const spec = cfg.message orelse return "";
+    const text = set.readSpec(vol, spec, null) catch return "";
+    return text[0..@min(text.len, 65535)];
+}
+
 export fn stage2_main() callconv(.c) noreturn {
     const c = con.console();
 
@@ -421,7 +428,7 @@ export fn stage2_main() callconv(.c) noreturn {
                 var failed = false; // from then on, only a key starts anything
                 while (true) {
                     var cmd: [common.menu.max_cmdline]u8 = undefined;
-                    const result = common.menu.run(c, &cfg, &cmd, .{ .after_failure = failed }) orelse break;
+                    const result = common.menu.run(c, &cfg, &cmd, .{ .after_failure = failed, .message = readMessage(&set, f.vol, &cfg) }) orelse break;
                     failed = true;
                     const choice = switch (result) {
                         .boot => |choice| choice,

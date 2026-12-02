@@ -53,6 +53,7 @@ const UefiConsole = struct {
         .clear = clear,
         .moveTo = moveTo,
         .setHighlight = setHighlight,
+        .setAttr = setAttr,
         .puts = puts,
         .getKey = getKey,
         .size = size,
@@ -80,6 +81,9 @@ const UefiConsole = struct {
         else
             .{};
         out().setAttribute(attr) catch {};
+    }
+    fn setAttr(_: *anyopaque, attr: u8) void {
+        out().setAttribute(@bitCast(attr & 0x7F)) catch {};
     }
     fn puts(_: *anyopaque, s: []const u8) void {
         var buf: [129]u16 = undefined;
@@ -628,6 +632,13 @@ fn nearness(bs: *uefi.tables.BootServices, h: uefi.Handle) Nearness {
     return .elsewhere;
 }
 
+/// The text of `message`, or nothing if there is none or it can't be read.
+fn readMessage(set: *common.volumes.Set, vol: *common.volumes.Volume, cfg: *const common.config.Config) []const u8 {
+    const spec = cfg.message orelse return "";
+    const text = set.readSpec(vol, spec, null) catch return "";
+    return text[0..@min(text.len, 65535)];
+}
+
 pub fn main() void {
     const bs = uefi.system_table.boot_services.?;
     protectDeviceTree(bs);
@@ -688,7 +699,7 @@ pub fn main() void {
         var failed = false; // from then on, only a key starts anything
         while (true) {
             var cmd: [common.menu.max_cmdline]u8 = undefined;
-            const result = common.menu.run(con, &cfg, &cmd, .{ .after_failure = failed, .secure_boot = secure_boot }) orelse
+            const result = common.menu.run(con, &cfg, &cmd, .{ .after_failure = failed, .secure_boot = secure_boot, .message = readMessage(&set, f.vol, &cfg) }) orelse
                 return manual(&set, con, &cfg);
             failed = true;
             const choice = switch (result) {

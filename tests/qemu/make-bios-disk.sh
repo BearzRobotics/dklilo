@@ -30,6 +30,8 @@ cp "$w/initrd1.img" "$w/root/boot/initrd1.img"
 cp "$w/initrd2.cpio" "$w/root/boot/initrd2.cpio"
 # EXTRA_FILE=path adds that file as /isos/test.iso (the loopback ISO test).
 if [ -n "${EXTRA_FILE:-}" ]; then mkdir -p "$w/root/isos"; cp "$EXTRA_FILE" "$w/root/isos/test.iso"; fi
+# MESSAGE_FILE=path adds that file as /boot/message.txt (the `message` test).
+if [ -n "${MESSAGE_FILE:-}" ]; then cp "$MESSAGE_FILE" "$w/root/boot/message.txt"; fi
 cp "$conf" "$w/root/boot/dklilo.conf"
 # ROOTFS=btrfs builds a zstd-compressed btrfs root with /boot as a subvolume
 # (needs mkfs.btrfs); the default is ext4.

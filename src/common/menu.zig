@@ -211,38 +211,105 @@ const many_rows = std.math.maxInt(u16);
 /// a blank, the key help, the countdown, a blank and two rows for questions.
 const rows_around_list = 8;
 
-/// How many entries are on screen at once.
-fn listRows(con: Console, cfg: *const config.Config) usize {
-    return @max(1, @min(cfg.entries.len, con.size().rows -| rows_around_list));
+/// Where the menu is on the screen: below `message`'s lines, which are shown
+/// as far as there is room for them.
+const View = struct {
+    /// The rows above the title (0 with no message).
+    top: u16 = 0,
+    message: []const u8 = "",
+};
+
+/// Fits `message` above the menu: as many of its lines as leave room for the
+/// menu itself (with at least four entries, if there are that many).
+fn viewFor(con: Console, cfg: *const config.Config, message: []const u8) View {
+    const body = std.mem.trimEnd(u8, message, "\r\n");
+    if (body.len == 0) return .{};
+    const rows = con.size().rows;
+    const need: u16 = rows_around_list + 1 + @as(u16, @intCast(@min(cfg.entries.len, 4)));
+    const room = rows -| need;
+    const lines: u16 = @intCast(@min(std.mem.count(u8, body, "\n") + 1, std.math.maxInt(u16)));
+    const shown = @min(lines, room);
+    if (shown == 0) return .{};
+    return .{ .top = shown + 1, .message = body };
 }
 
-fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32, secure_boot: bool) void {
+/// How many entries are on screen at once.
+fn listRows(con: Console, cfg: *const config.Config, v: View) usize {
+    return @max(1, @min(cfg.entries.len, con.size().rows -| (rows_around_list + v.top)));
+}
+
+/// Writes one line of the message: tabs become spaces, other control
+/// characters (and LILO's form feed, which cleared the screen) are dropped,
+/// and the line stops at the screen's edge.
+fn putMessageLine(con: Console, line: []const u8) void {
+    var buf: [128]u8 = undefined;
+    var n: usize = 0;
+    const width = @min(con.size().cols, buf.len);
+    for (line) |c| {
+        if (n >= width - 1) break;
+        if (c == '\t') {
+            buf[n] = ' ';
+            n += 1;
+        } else if (c >= 0x20 and c < 0x7F) {
+            buf[n] = c;
+            n += 1;
+        }
+    }
+    con.puts(buf[0..n]);
+}
+
+fn attrOf(cfg: *const config.Config, which: enum { text, highlight, title }) ?u8 {
+    const sc = cfg.menu_scheme orelse return null;
+    return switch (which) {
+        .text => sc.text,
+        .highlight => sc.highlight,
+        .title => sc.title,
+    };
+}
+
+/// The selected entry's colours, or the console's own highlight.
+fn highlight(con: Console, cfg: *const config.Config, on: bool) void {
+    if (attrOf(cfg, if (on) .highlight else .text)) |a| con.setAttr(a) else con.setHighlight(on);
+}
+
+fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32, secure_boot: bool, v: View) void {
+    if (attrOf(cfg, .text)) |a| con.setAttr(a);
     con.clear();
-    con.moveTo(0, 0);
-    con.puts(title);
+    var it = std.mem.splitScalar(u8, v.message, '\n');
+    var row: u16 = 0;
+    while (row + 1 < v.top) : (row += 1) {
+        con.moveTo(row, 0);
+        putMessageLine(con, it.next() orelse break);
+    }
+    con.moveTo(v.top, 0);
+    if (attrOf(cfg, .title)) |a| con.setAttr(a);
+    const width = con.size().cols;
+    const heading = cfg.menu_title orelse title;
+    con.puts(heading[0..@min(heading.len, width -| 1)]);
     if (secure_boot) con.puts(" (Secure Boot)");
+    highlight(con, cfg, false);
     // A long list scrolls just enough to keep the selection on screen.
-    const rows = listRows(con, cfg);
+    const rows = listRows(con, cfg, v);
     const first = if (sel < rows) 0 else sel - rows + 1;
-    for (cfg.entries[first..][0..rows], first.., 0..) |e, i, row| {
-        con.moveTo(@intCast(2 + row), 0);
-        con.puts(if (row == 0 and first > 0) "^" else if (row == rows - 1 and i + 1 < cfg.entries.len) "v" else " ");
-        con.moveTo(@intCast(2 + row), 2);
-        con.setHighlight(i == sel);
+    for (cfg.entries[first..][0..rows], first.., 0..) |e, i, r| {
+        con.moveTo(@intCast(v.top + 2 + r), 0);
+        con.puts(if (r == 0 and first > 0) "^" else if (r == rows - 1 and i + 1 < cfg.entries.len) "v" else " ");
+        con.moveTo(@intCast(v.top + 2 + r), 2);
+        highlight(con, cfg, i == sel);
         con.puts(" ");
         con.puts(e.label);
         con.puts(" ");
-        con.setHighlight(false);
+        highlight(con, cfg, false);
     }
-    con.moveTo(@intCast(3 + rows), 0);
+    con.moveTo(@intCast(v.top + 3 + rows), 0);
     con.puts("Up/Down: choose  Enter: boot  e: edit command line  m: boot by hand");
-    if (remaining) |r| drawCountdown(con, cfg, r);
+    if (remaining) |r| drawCountdown(con, cfg, r, v);
 }
 
 /// Rewrites only the countdown line, so the menu doesn't flicker while the
 /// timer runs.
-fn drawCountdown(con: Console, cfg: *const config.Config, remaining: u32) void {
-    con.moveTo(@intCast(4 + listRows(con, cfg)), 0);
+fn drawCountdown(con: Console, cfg: *const config.Config, remaining: u32, v: View) void {
+    con.moveTo(@intCast(v.top + 4 + listRows(con, cfg, v)), 0);
     var b: [48]u8 = undefined;
     const s = std.fmt.bufPrint(&b, "Booting in {d} s (any key stops)   ", .{seconds(remaining)}) catch "";
     con.puts(s);
@@ -259,6 +326,8 @@ pub const State = struct {
     after_failure: bool = false,
     /// UEFI Secure Boot is on: nothing may be typed without the password.
     secure_boot: bool = false,
+    /// The text of `message`, shown above the menu.
+    message: []const u8 = "",
 };
 
 /// Shows the menu and returns what to do, or null if there are no entries
@@ -268,6 +337,14 @@ pub const State = struct {
 /// shown and nothing boots until a key says so. Otherwise a configuration that
 /// boots at once would retry the same entry for ever.
 pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State) ?Result {
+    const result = runMenu(con, cfg, cmd_buf, state);
+    // Hand the screen back in its own colours.
+    if (cfg.menu_scheme != null) con.setAttr(0x07);
+    return result;
+}
+
+fn runMenu(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State) ?Result {
+    const v = viewFor(con, cfg, state.message);
     const after_failure = state.after_failure;
     if (cfg.entries.len == 0) return null;
     var sel = cfg.defaultIndex();
@@ -279,13 +356,13 @@ pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State)
     var remaining: ?u32 = if (after_failure) null else cfg.timeout; // tenths of a second
     var full = true; // redraw everything, or just the countdown line
     while (true) {
-        if (full) draw(con, cfg, sel, remaining, state.secure_boot);
+        if (full) draw(con, cfg, sel, remaining, state.secure_boot, v);
         const key = con.getKey(if (remaining != null) 100 else null);
         switch (key) {
             .timeout => {
                 const r = remaining.?;
                 if (r <= 1) {
-                    if (guardedBoot(con, cfg, sel)) return boot(cfg, sel, cmd_buf);
+                    if (guardedBoot(con, cfg, sel, v)) return boot(cfg, sel, cmd_buf);
                     remaining = null;
                     full = true;
                     continue;
@@ -293,7 +370,7 @@ pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State)
                 remaining = r - 1;
                 full = false;
                 // Touch the screen only when the displayed second changes.
-                if (seconds(r - 1) != seconds(r)) drawCountdown(con, cfg, r - 1);
+                if (seconds(r - 1) != seconds(r)) drawCountdown(con, cfg, r - 1, v);
                 continue;
             },
             else => {
@@ -304,19 +381,19 @@ pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State)
         switch (key) {
             .up => sel = if (sel == 0) cfg.entries.len - 1 else sel - 1,
             .down => sel = (sel + 1) % cfg.entries.len,
-            .enter => if (guardedBoot(con, cfg, sel)) return boot(cfg, sel, cmd_buf),
+            .enter => if (guardedBoot(con, cfg, sel, v)) return boot(cfg, sel, cmd_buf),
             .char => |c| if (cfg.single_key and c != 'e' and c != 'm' and singleKeyEntry(cfg, c) != null) {
                 sel = singleKeyEntry(cfg, c).?;
-                if (guardedBoot(con, cfg, sel)) return boot(cfg, sel, cmd_buf);
+                if (guardedBoot(con, cfg, sel, v)) return boot(cfg, sel, cmd_buf);
             } else if (c == 'e' and cfg.entries[sel].kind == .linux) {
                 const hash = passwordFor(cfg, sel);
                 const guarded = state.secure_boot or (hash != null and cfg.entries[sel].restricted);
-                if (!guarded or unlock(con, cfg, hash)) {
+                if (!guarded or unlock(con, cfg, hash, v)) {
                     if (edit(con, cfg, sel, cmd_buf)) |line| return .{ .boot = .{ .index = sel, .cmdline = line } };
                 }
             } else if (c == 'm') {
                 const guarded = state.secure_boot or cfg.password != null;
-                if (!guarded or unlock(con, cfg, cfg.password)) return .manual;
+                if (!guarded or unlock(con, cfg, cfg.password, v)) return .manual;
             },
             else => {},
         }
@@ -334,9 +411,9 @@ fn bootGuarded(cfg: *const config.Config, sel: usize) bool {
 }
 
 /// Asks for the password if the entry needs one to boot. False: it was wrong.
-fn guardedBoot(con: Console, cfg: *const config.Config, sel: usize) bool {
+fn guardedBoot(con: Console, cfg: *const config.Config, sel: usize, v: View) bool {
     if (!bootGuarded(cfg, sel)) return true;
-    return unlock(con, cfg, passwordFor(cfg, sel));
+    return unlock(con, cfg, passwordFor(cfg, sel), v);
 }
 
 /// The one entry whose label starts with `c` (ignoring case), if there is
@@ -356,8 +433,8 @@ fn boot(cfg: *const config.Config, sel: usize, cmd_buf: []u8) Result {
 }
 
 /// The screen row below the menu where questions are asked.
-fn promptRow(con: Console, cfg: *const config.Config) u16 {
-    return @intCast(6 + listRows(con, cfg));
+fn promptRow(con: Console, cfg: *const config.Config, v: View) u16 {
+    return @intCast(v.top + 6 + listRows(con, cfg, v));
 }
 
 /// Asks for the password. A wrong one is followed by a pause that typing
@@ -392,8 +469,8 @@ fn pause(con: Console, ticks: u32) void {
 
 /// For something that needs the password: asks for it, or if none is
 /// configured (which only Secure Boot makes a reason to be here), says so.
-fn unlock(con: Console, cfg: *const config.Config, hash: ?[]const u8) bool {
-    const row = promptRow(con, cfg);
+fn unlock(con: Console, cfg: *const config.Config, hash: ?[]const u8, v: View) bool {
+    const row = promptRow(con, cfg, v);
     if (hash != null) return askPassword(con, hash, row);
     con.moveTo(row, 0);
     con.puts(locked_message);
@@ -471,11 +548,14 @@ const FakeConsole = struct {
     text_len: usize = 0,
     /// The lowest row anything was written to.
     max_row: u16 = 0,
+    attrs_set: usize = 0,
+    last_attr: u8 = 0x07,
 
     const vt = Console.VTable{
         .clear = clear,
         .moveTo = moveTo,
         .setHighlight = setHighlight,
+        .setAttr = setAttr,
         .puts = puts,
         .getKey = getKey,
         .size = size,
@@ -492,6 +572,10 @@ const FakeConsole = struct {
         f.max_row = @max(f.max_row, row);
     }
     fn setHighlight(_: *anyopaque, _: bool) void {}
+    fn setAttr(ctx: *anyopaque, a: u8) void {
+        me(ctx).attrs_set += 1;
+        me(ctx).last_attr = a;
+    }
     fn puts(ctx: *anyopaque, s: []const u8) void {
         const f = me(ctx);
         const n = @min(s.len, f.text.len - f.text_len);
@@ -684,6 +768,41 @@ test "single-key boots the entry whose label starts with the key" {
     try testing.expectEqual(@as(usize, 0), run(f2.con(), &cfg, &buf, .{}).?.boot.index);
 }
 
+test "a message goes above the menu, a title replaces the name, a scheme sets colours" {
+    var cfg = try config.parse(testing.allocator, "menu-title = \"John's Computer\"\nmenu-scheme = Wm\nimage = /k\nlabel = k\n", null);
+    defer cfg.deinit();
+    var buf: [64]u8 = undefined;
+    var f = FakeConsole{ .keys = &[_]Key{.enter} };
+    const msg = "Welcome\r\n\x0cTab\there\n";
+    _ = run(f.con(), &cfg, &buf, .{ .after_failure = true, .message = msg });
+    const shown = f.text[0..f.text_len];
+    const w = std.mem.indexOf(u8, shown, "Welcome").?;
+    try testing.expect(std.mem.indexOf(u8, shown, "Tab here") != null); // FF dropped, tab a space
+    try testing.expect(std.mem.indexOf(u8, shown[w..], "John's Computer") != null); // after the message
+    try testing.expect(std.mem.indexOf(u8, shown, "dklilo boot menu") == null);
+    // The scheme was used, and the console handed back in its own colours.
+    try testing.expect(f.attrs_set > 0);
+    try testing.expectEqual(@as(u8, 0x07), f.last_attr);
+    // Without a scheme, the console's attributes are left alone.
+    var plain = try config.parse(testing.allocator, "image = /k\nlabel = k\n", null);
+    defer plain.deinit();
+    var f2 = FakeConsole{ .keys = &[_]Key{.enter} };
+    _ = run(f2.con(), &plain, &buf, .{ .after_failure = true });
+    try testing.expectEqual(@as(usize, 0), f2.attrs_set);
+    try testing.expect(std.mem.indexOf(u8, f2.text[0..f2.text_len], "dklilo boot menu") != null);
+}
+
+test "a long message is cut to leave room for the menu" {
+    var cfg = try config.parse(testing.allocator, "image = /k\nlabel = k\n", null);
+    defer cfg.deinit();
+    var buf: [64]u8 = undefined;
+    var f = FakeConsole{ .keys = &[_]Key{.enter} };
+    const many = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n";
+    _ = run(f.con(), &cfg, &buf, .{ .after_failure = true, .message = many });
+    try testing.expect(f.max_row < 25);
+    try testing.expect(std.mem.indexOf(u8, f.text[0..f.text_len], "dklilo boot menu") != null);
+}
+
 test "a loopback ISO entry tells the kernel where the ISO is" {
     var cfg = try config.parse(testing.allocator, "image = /boot/vmlinuz\n  append = \"quiet\"\n  iso = LABEL=data:/isos/rescue.iso\n", null);
     defer cfg.deinit();
@@ -865,6 +984,7 @@ const ScreenConsole = struct {
         .clear = clear,
         .moveTo = moveTo,
         .setHighlight = setHighlight,
+        .setAttr = setAttr,
         .puts = puts,
         .getKey = getKey,
         .size = size,
@@ -883,6 +1003,7 @@ const ScreenConsole = struct {
         me(ctx).col = col;
     }
     fn setHighlight(_: *anyopaque, _: bool) void {}
+    fn setAttr(_: *anyopaque, _: u8) void {}
     fn puts(ctx: *anyopaque, text: []const u8) void {
         const f = me(ctx);
         for (text) |c| {

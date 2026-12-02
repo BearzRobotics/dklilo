@@ -26,6 +26,8 @@ fn inb(port: u16) u8 {
 var screen_row: u16 = 0;
 var screen_col: u16 = 0;
 var attr: u8 = 0x07;
+/// What `clear` and scrolling fill with: the menu's background colour.
+var clear_attr: u8 = 0x07;
 var serial_ok = false;
 
 /// Programs COM1 for 115200 8N1 with FIFOs; sets `serial_ok` if a UART answers.
@@ -62,11 +64,14 @@ fn putCell(c: u8) void {
 }
 
 pub fn clear() void {
-    _ = rm.int(0x10, .{ .eax = 0x0600, .ebx = @as(u32, 0x07) << 8, .ecx = 0, .edx = 0x184F });
+    _ = rm.int(0x10, .{ .eax = 0x0600, .ebx = @as(u32, clear_attr) << 8, .ecx = 0, .edx = 0x184F });
     screen_row = 0;
     screen_col = 0;
     gotoXY(0, 0);
-    serialStr("\x1b[0m\x1b[2J\x1b[H");
+    attr = clear_attr;
+    var b: [24]u8 = undefined;
+    serialStr(common.console.ansiFor(&b, clear_attr));
+    serialStr("\x1b[2J\x1b[H");
 }
 
 pub fn moveTo(row: u16, col: u16) void {
@@ -107,8 +112,17 @@ fn putNum(out: []u8, v: u16) usize {
 }
 
 pub fn setHighlight(on: bool) void {
-    attr = if (on) 0x70 else 0x07;
-    serialStr(if (on) "\x1b[7m" else "\x1b[0m");
+    attr = if (on) 0x70 else clear_attr;
+    var b: [24]u8 = undefined;
+    serialStr(if (on) "\x1b[7m" else common.console.ansiFor(&b, clear_attr));
+}
+
+/// Colours for what is written next (a VGA attribute byte).
+pub fn setAttr(a: u8) void {
+    attr = a & 0x7F;
+    clear_attr = attr;
+    var b: [24]u8 = undefined;
+    serialStr(common.console.ansiFor(&b, attr));
 }
 
 const last_row = 24;
@@ -120,7 +134,7 @@ fn newline() void {
         screen_row += 1;
         return;
     }
-    _ = rm.int(0x10, .{ .eax = 0x0601, .ebx = @as(u32, 0x07) << 8, .ecx = 0, .edx = 0x184F });
+    _ = rm.int(0x10, .{ .eax = 0x0601, .ebx = @as(u32, clear_attr) << 8, .ecx = 0, .edx = 0x184F });
 }
 
 pub fn puts(s: []const u8) void {
@@ -260,6 +274,9 @@ fn vMoveTo(_: *anyopaque, r: u16, c: u16) void {
 fn vHighlight(_: *anyopaque, on: bool) void {
     setHighlight(on);
 }
+fn vSetAttr(_: *anyopaque, a: u8) void {
+    setAttr(a);
+}
 fn vPuts(_: *anyopaque, s: []const u8) void {
     puts(s);
 }
@@ -274,6 +291,7 @@ const vtable = common.console.Console.VTable{
     .clear = vClear,
     .moveTo = vMoveTo,
     .setHighlight = vHighlight,
+    .setAttr = vSetAttr,
     .puts = vPuts,
     .getKey = vGetKey,
     .size = vSize,

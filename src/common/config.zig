@@ -136,6 +136,11 @@ pub const Defaults = struct {
     optional: bool = false,
 };
 
+/// `menu-scheme`: VGA attribute bytes (foreground in the low four bits,
+/// background in bits 4 to 6) for the menu's text, the selected entry, the
+/// border (which dklilo doesn't draw yet) and the title.
+pub const Scheme = struct { text: u8, highlight: u8, border: u8, title: u8 };
+
 pub const Resolution = struct { width: u32, height: u32 };
 
 pub const Config = struct {
@@ -153,6 +158,11 @@ pub const Config = struct {
     /// `resolution = WxH`: the graphics mode the UEFI loader asks for. Null
     /// leaves the firmware's choice alone.
     resolution: ?Resolution = null,
+    /// `menu-title`: replaces "dklilo boot menu".
+    menu_title: ?[]const u8 = null,
+    menu_scheme: ?Scheme = null,
+    /// `message`: a text file (a path as `image` takes) shown above the menu.
+    message: ?[]const u8 = null,
     /// What an entry that doesn't say otherwise gets (`root`, `append`,
     /// `addappend`, `read-only`/`read-write`, `ramdisk` and `vga` before the
     /// first entry). The parser has already copied them into the entries.
@@ -266,7 +276,7 @@ fn inList(list: []const []const u8, key: []const u8) bool {
 }
 
 /// Keys that may be given once, globally or once per entry.
-const single_keys = [_][]const u8{ "timeout", "delay", "default", "password", "serial", "resolution", "label", "alias", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
+const single_keys = [_][]const u8{ "timeout", "delay", "default", "password", "serial", "resolution", "menu-title", "menu-scheme", "message", "label", "alias", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
 
 /// Whether a line is continued on the next one: it ends in a backslash and is
 /// not a comment.
@@ -424,6 +434,13 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
                 if (it.next() != null) Diagnostic.warn(diag, .{ .line = line_no, .key = key, .kind = .ignored_value });
                 if (baud == 0 or baud > 115200) return error.Syntax;
                 cfg.serial = .{ .port = port, .baud = baud };
+            } else if (std.mem.eql(u8, key, "menu-title")) {
+                cfg.menu_title = value;
+            } else if (std.mem.eql(u8, key, "menu-scheme")) {
+                cfg.menu_scheme = try parseScheme(value);
+            } else if (std.mem.eql(u8, key, "message")) {
+                if (value.len == 0) return error.MissingValue;
+                cfg.message = value;
             } else if (std.mem.eql(u8, key, "delay")) {
                 delay = try parseNum(u32, value);
             } else if (std.mem.eql(u8, key, "root")) {
@@ -535,6 +552,50 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
     return cfg;
 }
 
+/// One colour of `menu-scheme`: `kbgcrmyw`, upper case for intense (the
+/// foreground only).
+fn schemeColor(c: u8, background: bool) Error!u8 {
+    const n: u8 = switch (std.ascii.toLower(c)) {
+        'k' => 0,
+        'b' => 1,
+        'g' => 2,
+        'c' => 3,
+        'r' => 4,
+        'm' => 5,
+        'y' => 6,
+        'w' => 7,
+        else => return error.Syntax,
+    };
+    if (std.ascii.isUpper(c)) {
+        if (background) return error.Syntax;
+        return n + 8;
+    }
+    return n;
+}
+
+/// `menu-scheme = TEXT:HIGHLIGHT:BORDER:TITLE`, each a foreground and a
+/// background letter. Only the first is needed; the highlight defaults to the
+/// text colours reversed, the others to the text colours.
+fn parseScheme(value: []const u8) Error!Scheme {
+    var attrs: [4]?u8 = @splat(null);
+    var it = std.mem.splitScalar(u8, value, ':');
+    var i: usize = 0;
+    while (it.next()) |part| : (i += 1) {
+        if (i == 4) return error.Syntax;
+        const t = trim(part);
+        if (t.len == 0 and i != 0) continue; // an empty one keeps the default
+        if (t.len != 2) return error.Syntax;
+        attrs[i] = (try schemeColor(t[1], true)) << 4 | try schemeColor(t[0], false);
+    }
+    const text = attrs[0] orelse return error.Syntax;
+    return .{
+        .text = text,
+        .highlight = attrs[1] orelse ((text & 7) << 4 | (text >> 4)),
+        .border = attrs[2] orelse text,
+        .title = attrs[3] orelse text,
+    };
+}
+
 /// `root = current` means the running system's root, which a boot loader
 /// can't know: the kernel then uses the root it was built with, as LILO
 /// documents for an omitted `root`.
@@ -596,7 +657,7 @@ fn isEntryKey(k: []const u8) bool {
 }
 
 fn isGlobalKey(k: []const u8) bool {
-    inline for (.{ "timeout", "default", "delay", "prompt", "single-key", "serial", "password", "resolution" }) |n| {
+    inline for (.{ "timeout", "default", "delay", "prompt", "single-key", "serial", "password", "resolution", "menu-title", "menu-scheme", "message" }) |n| {
         if (std.mem.eql(u8, k, n)) return true;
     }
     return false;
@@ -753,6 +814,24 @@ test "keys that need the disk or the machine are accepted and noted" {
     defer c.deinit();
     try testing.expectEqual(@as(usize, 4), d.ignoredSlice().len);
     try testing.expect(d.ignoredSlice()[0].kind == .unsupported);
+}
+
+test "menu-title, menu-scheme and message" {
+    var c = try parse(testing.allocator, "menu-title = \" John's Computer \"\nmessage = /boot/msg.txt\nmenu-scheme = Wm\n", null);
+    defer c.deinit();
+    try testing.expectEqualStrings(" John's Computer ", c.menu_title.?);
+    try testing.expectEqualStrings("/boot/msg.txt", c.message.?);
+    // Intense white (15) on magenta (5); the highlight is the reverse.
+    try testing.expectEqual(@as(u8, 0x5F), c.menu_scheme.?.text);
+    try testing.expectEqual(@as(u8, 0x75), c.menu_scheme.?.highlight);
+    var d = try parse(testing.allocator, "menu-scheme = wr:bw:wr:Yr\n", null);
+    defer d.deinit();
+    try testing.expectEqual(@as(u8, 0x47), d.menu_scheme.?.text);
+    try testing.expectEqual(@as(u8, 0x71), d.menu_scheme.?.highlight);
+    try testing.expectEqual(@as(u8, 0x4E), d.menu_scheme.?.title);
+    try testing.expectError(error.Syntax, parse(testing.allocator, "menu-scheme = xx\n", null));
+    try testing.expectError(error.Syntax, parse(testing.allocator, "menu-scheme = wW\n", null));
+    try testing.expectError(error.MisplacedKey, parse(testing.allocator, "image = /k\nmessage = /m\n", null));
 }
 
 test "resolution key" {

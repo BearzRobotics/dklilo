@@ -53,7 +53,9 @@ and ignored, with their own line in `dklilo check`. LILO's `optional` means
   `password`.
 - Test: menu tests with scripted keys (BIOS and UEFI); password tests.
 
-## Batch 4: how the text menu looks
+## Batch 4: how the text menu looks (done)
+
+The border colour is parsed, but no border is drawn yet.
 
 - `message` (a text file shown above the menu), `menu-title`, `menu-scheme`
   (colours), on BIOS, UEFI and serial.

@@ -216,6 +216,15 @@ image = /boot/no-such-kernel
 C
 expect "a missing file of an optional entry is only a warning" optmissing pass "the entry is 'optional'"
 
+image msgcheck <<'C'
+message = /boot/no-message.txt
+menu-title = "a title that is longer than thirty-seven characters"
+image = /boot/vmlinuz
+    label = linux
+C
+expect "a missing message file is only a warning" msgcheck pass "message /boot/no-message.txt: .*without it"
+expect "a long menu-title is warned about" msgcheck pass "menu-title is longer than"
+
 # ---- a filesystem with a journal to replay (FS-11) --------------------------
 image unclean <<'C'
 image = /boot/vmlinuz

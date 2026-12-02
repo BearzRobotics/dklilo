@@ -57,6 +57,29 @@ an ISO written to a stick).
 :   Always show the menu. Without it, a configuration with a single entry
     and a `timeout` boots that entry without showing the menu.
 
+`message = PATH`
+:   A text file (up to 65535 bytes; a path as `image` takes) shown above the
+    menu. Tabs are shown as spaces; other control characters, including LILO's
+    form feed that cleared the screen, are dropped, and long lines are cut at
+    the edge of the screen. Only as many lines are shown as leave room for
+    the menu. Absent or unreadable: nothing is shown (`dklilo check` says
+    which).
+
+`menu-title = TEXT`
+:   The heading of the menu instead of "dklilo boot menu". LILO allows 37
+    characters; `dklilo check` warns beyond that, and the loader cuts it at the
+    screen's width.
+
+`menu-scheme = TEXT:HIGHLIGHT:BORDER:TITLE`
+:   Colours of the menu, as in LILO. Each part is a foreground letter and a
+    background letter from `k b g c r m y w` (black, blue, green, cyan, red,
+    magenta, yellow, white); a capital foreground is the intense colour. Only
+    the first part is needed: the highlight (the selected entry) defaults to
+    the text colours reversed, and the border and title to the text colours.
+    `wr:bw:wr:Yr` is LILO's own scheme. dklilo draws no border yet, so that
+    part has no effect. On UEFI and BIOS the colours go to the screen, and on
+    a serial line they are sent as ANSI escapes.
+
 `single-key`
 :   A key that is the first letter of exactly one label (case ignored)
     boots that entry. `e` and `m` keep their meaning, so an entry starting

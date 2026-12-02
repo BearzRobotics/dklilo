@@ -36,6 +36,10 @@ pub const Console = struct {
         /// 0-based position.
         moveTo: *const fn (ctx: *anyopaque, row: u16, col: u16) void,
         setHighlight: *const fn (ctx: *anyopaque, on: bool) void,
+        /// Sets the colours of what is written next, and of what `clear`
+        /// fills the screen with: a VGA attribute byte, the foreground in the
+        /// low four bits and the background in bits 4 to 6.
+        setAttr: *const fn (ctx: *anyopaque, attr: u8) void,
         puts: *const fn (ctx: *anyopaque, s: []const u8) void,
         /// Waits for a key; `null` waits forever, otherwise returns `.timeout`
         /// after that many milliseconds.
@@ -51,6 +55,9 @@ pub const Console = struct {
     }
     pub fn setHighlight(self: Console, on: bool) void {
         self.vtable.setHighlight(self.ctx, on);
+    }
+    pub fn setAttr(self: Console, attr: u8) void {
+        self.vtable.setAttr(self.ctx, attr);
     }
     pub fn puts(self: Console, s: []const u8) void {
         self.vtable.puts(self.ctx, s);
@@ -108,4 +115,24 @@ test "utf16FromUtf8" {
     // Bytes that aren't valid UTF-8 are kept one by one.
     try expect(&.{ 0xFF, 'x', 0xC3 }, out[0..utf16FromUtf8(&out, "\xFFx\xC3")]);
     try expect(&.{ 0xC3, 'a' }, out[0..utf16FromUtf8(&out, "\xC3a")]);
+}
+
+/// The ANSI escape sequence for a VGA attribute byte, for a serial terminal.
+/// VGA numbers its colours blue, green, red; ANSI red, green, blue.
+pub fn ansiFor(buf: *[24]u8, attr: u8) []const u8 {
+    if (attr == 0x07) return "\x1b[0m"; // the terminal's own colours
+    const swap = [8]u8{ 0, 4, 2, 6, 1, 5, 3, 7 };
+    const fg = swap[attr & 7];
+    const bright: u8 = if (attr & 8 != 0) 1 else 22;
+    const bg = swap[(attr >> 4) & 7];
+    return std.fmt.bufPrint(buf, "\x1b[0;{d};{d};{d}m", .{ bright, 30 + fg, 40 + bg }) catch "";
+}
+
+test "ansiFor maps VGA colours to ANSI" {
+    var b: [24]u8 = undefined;
+    try std.testing.expectEqualStrings("\x1b[0m", ansiFor(&b, 0x07));
+    // White on blue (VGA 1 is blue; ANSI blue is 4).
+    try std.testing.expectEqualStrings("\x1b[0;22;37;44m", ansiFor(&b, 0x17));
+    // Bright yellow (VGA 14) on black.
+    try std.testing.expectEqualStrings("\x1b[0;1;33;40m", ansiFor(&b, 0x0E));
 }

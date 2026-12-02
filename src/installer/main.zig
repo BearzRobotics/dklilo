@@ -1265,6 +1265,12 @@ fn checkText(
     };
     printIgnored(&diag);
     var problems: u32 = 0;
+    if (cfg.message) |m| {
+        if (set.openFile(default_vol, m, null)) |o| {
+            out("ok:   message {s} ({d} bytes{s})\n", .{ m, o.file.size, if (o.file.size > 65535) ", only the first 65535 are shown" else "" });
+        } else |e| out("warn: message {s}: {s}; the menu is shown without it\n", .{ m, @errorName(e) });
+    }
+    if (cfg.menu_title) |t| if (t.len > 37) out("warn: menu-title is longer than LILO's 37 characters; a narrow screen cuts it off\n", .{});
     if (!cfg.passwordUsable()) {
         err("FAIL: password is not a hash that any password can match (see `dklilo password`)\n", .{});
         problems += 1;
