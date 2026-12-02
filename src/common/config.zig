@@ -153,6 +153,31 @@ pub const Defaults = struct {
 /// border (which dklilo doesn't draw yet) and the title.
 pub const Scheme = struct { text: u8, highlight: u8, border: u8, title: u8 };
 
+/// `bmp-colors`: palette indexes of the picture for the entries, normal and
+/// selected; null is "not given" (transparent background, no shadow).
+pub const BmpColors = struct {
+    fg: ?u8 = null,
+    bg: ?u8 = null,
+    sh: ?u8 = null,
+    hfg: ?u8 = null,
+    hbg: ?u8 = null,
+    hsh: ?u8 = null,
+};
+
+/// `bmp-table`: where the entries go, in pixels of the 640x480 picture.
+pub const BmpTable = struct {
+    x: u16,
+    y: u16,
+    cols: u8 = 1,
+    /// Entries in a column before the next one starts.
+    rows: u8 = 10,
+    /// Distance between the left edges of two columns.
+    xsep: u16 = 160,
+};
+
+/// `bmp-timer`: where the countdown goes, and its colours (palette indexes).
+pub const BmpTimer = struct { x: u16, y: u16, fg: ?u8 = null, bg: ?u8 = null, sh: ?u8 = null };
+
 pub const Resolution = struct { width: u32, height: u32 };
 
 pub const Config = struct {
@@ -181,6 +206,13 @@ pub const Config = struct {
     /// `menu-title`: replaces "dklilo boot menu".
     menu_title: ?[]const u8 = null,
     menu_scheme: ?Scheme = null,
+    /// `bitmap`: a 640x480 BMP behind the menu (UEFI), with `bmp-colors`,
+    /// `bmp-table` and `bmp-timer` (`none`: no countdown).
+    bitmap: ?[]const u8 = null,
+    bmp_colors: ?BmpColors = null,
+    bmp_table: ?BmpTable = null,
+    bmp_timer: ?BmpTimer = null,
+    bmp_timer_none: bool = false,
     /// `message`: a text file (a path as `image` takes) shown above the menu.
     message: ?[]const u8 = null,
     /// What an entry that doesn't say otherwise gets (`root`, `append`,
@@ -251,6 +283,88 @@ fn parseNum8(s: []const u8) Error!u8 {
     return std.fmt.parseInt(u8, s, 0) catch error.Syntax;
 }
 
+/// A colour index of `bmp-colors`; empty is "not given".
+fn bmpIndex(s: []const u8) Error!?u8 {
+    const t = trim(s);
+    if (t.len == 0) return null;
+    return std.fmt.parseInt(u8, t, 10) catch error.Syntax;
+}
+
+/// `bmp-colors = fg,bg,sh,hfg,hbg,hsh`: up to six, any may be empty.
+fn parseBmpColors(value: []const u8) Error!BmpColors {
+    var out = BmpColors{};
+    var it = std.mem.splitScalar(u8, value, ',');
+    var n: usize = 0;
+    while (it.next()) |part| : (n += 1) {
+        const v = try bmpIndex(part);
+        switch (n) {
+            0 => out.fg = v,
+            1 => out.bg = v,
+            2 => out.sh = v,
+            3 => out.hfg = v,
+            4 => out.hbg = v,
+            5 => out.hsh = v,
+            else => return error.Syntax,
+        }
+    }
+    return out;
+}
+
+/// A position of `bmp-table` and `bmp-timer` as pixels: character cells
+/// counted from 1 (`cell` pixels wide), or pixels with a `p` suffix.
+fn bmpCoord(s: []const u8, cell: u16) Error!u16 {
+    var t = trim(s);
+    const pixels = t.len > 0 and (t[t.len - 1] == 'p' or t[t.len - 1] == 'P');
+    if (pixels) t = trim(t[0 .. t.len - 1]);
+    const n = std.fmt.parseInt(u16, t, 10) catch return error.Syntax;
+    if (pixels) return if (n < 640) n else error.Syntax;
+    if (n < 1 or n > 80) return error.Syntax;
+    return (n - 1) * cell;
+}
+
+/// `bmp-table = x,y,ncol,nrow,xsep,spill`. Only `x` and `y` are needed.
+fn parseBmpTable(value: []const u8) Error!BmpTable {
+    var it = std.mem.splitScalar(u8, value, ',');
+    var out = BmpTable{ .x = 0, .y = 0 };
+    var n: usize = 0;
+    var spill: ?u8 = null;
+    while (it.next()) |part| : (n += 1) {
+        switch (n) {
+            0 => out.x = try bmpCoord(part, 8),
+            1 => out.y = try bmpCoord(part, 16),
+            2 => out.cols = std.fmt.parseInt(u8, trim(part), 10) catch return error.Syntax,
+            3 => out.rows = std.fmt.parseInt(u8, trim(part), 10) catch return error.Syntax,
+            4 => out.xsep = try bmpCoord(part, 8) + if (part.len > 0 and (part[part.len - 1] == 'p' or part[part.len - 1] == 'P')) @as(u16, 0) else 8,
+            5 => spill = std.fmt.parseInt(u8, trim(part), 10) catch return error.Syntax,
+            else => return error.Syntax,
+        }
+    }
+    if (n < 2 or out.cols < 1 or out.cols > 5 or out.rows < 1) return error.Syntax;
+    // LILO's `spill` is how many entries fill a column before the next one;
+    // a column holds at most `rows`.
+    if (spill) |sp| out.rows = @min(out.rows, @max(sp, 1));
+    return out;
+}
+
+/// `bmp-timer = x,y,fg,bg,sh`.
+fn parseBmpTimer(value: []const u8) Error!BmpTimer {
+    var it = std.mem.splitScalar(u8, value, ',');
+    var out = BmpTimer{ .x = 0, .y = 0 };
+    var n: usize = 0;
+    while (it.next()) |part| : (n += 1) {
+        switch (n) {
+            0 => out.x = try bmpCoord(part, 8),
+            1 => out.y = try bmpCoord(part, 16),
+            2 => out.fg = try bmpIndex(part),
+            3 => out.bg = try bmpIndex(part),
+            4 => out.sh = try bmpIndex(part),
+            else => return error.Syntax,
+        }
+    }
+    if (n < 2) return error.Syntax;
+    return out;
+}
+
 fn parseNum(comptime T: type, s: []const u8) Error!T {
     return std.fmt.parseInt(T, s, 10) catch error.Syntax;
 }
@@ -296,9 +410,9 @@ pub const lilo_unsupported = [_][]const u8{
     "change", "automatic", "partition", "set", "activate", "deactivate",
 };
 
-/// LILO's graphics-menu keys: accepted and without effect until dklilo has a
-/// graphics menu.
-pub const lilo_reserved = [_][]const u8{ "bitmap", "bmp-colors", "bmp-table", "bmp-timer", "bmp-retain" };
+/// `bmp-retain` keeps the picture for the kernel, which a UEFI loader cannot
+/// promise: accepted and without effect.
+pub const lilo_reserved = [_][]const u8{"bmp-retain"};
 
 fn inList(list: []const []const u8, key: []const u8) bool {
     for (list) |k| if (std.mem.eql(u8, k, key)) return true;
@@ -306,7 +420,7 @@ fn inList(list: []const []const u8, key: []const u8) bool {
 }
 
 /// Keys that may be given once, globally or once per entry.
-const single_keys = [_][]const u8{ "timeout", "delay", "default", "boot", "password", "serial", "resolution", "menu-title", "menu-scheme", "message", "label", "alias", "boot-as", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
+const single_keys = [_][]const u8{ "timeout", "delay", "default", "boot", "password", "serial", "resolution", "menu-title", "menu-scheme", "message", "bitmap", "bmp-colors", "bmp-table", "bmp-timer", "label", "alias", "boot-as", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
 
 /// Whether a line is continued on the next one: it ends in a backslash and is
 /// not a comment.
@@ -496,6 +610,17 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
                 cfg.menu_title = value;
             } else if (std.mem.eql(u8, key, "menu-scheme")) {
                 cfg.menu_scheme = try parseScheme(value);
+            } else if (std.mem.eql(u8, key, "bitmap")) {
+                if (value.len == 0) return error.MissingValue;
+                cfg.bitmap = value;
+            } else if (std.mem.eql(u8, key, "bmp-colors")) {
+                cfg.bmp_colors = try parseBmpColors(value);
+            } else if (std.mem.eql(u8, key, "bmp-table")) {
+                cfg.bmp_table = try parseBmpTable(value);
+            } else if (std.mem.eql(u8, key, "bmp-timer")) {
+                if (std.ascii.eqlIgnoreCase(value, "none")) {
+                    cfg.bmp_timer_none = true;
+                } else cfg.bmp_timer = try parseBmpTimer(value);
             } else if (std.mem.eql(u8, key, "message")) {
                 if (value.len == 0) return error.MissingValue;
                 cfg.message = value;
@@ -797,13 +922,13 @@ test "LILO installer keys are accepted anywhere" {
 
 test "ignored keys are listed once each, and graphics keys marked reserved" {
     var d = Diagnostic{};
-    var c = try parse(testing.allocator, "map = /m\nlba32\nbitmap = /b\nimage = /k\nmap = /n\n", &d);
+    var c = try parse(testing.allocator, "map = /m\nlba32\nbmp-retain\nimage = /k\nmap = /n\n", &d);
     defer c.deinit();
     const got = d.ignoredSlice();
     try testing.expectEqual(@as(usize, 3), got.len);
     try testing.expectEqualStrings("map", got[0].key);
     try testing.expect(got[0].kind == .installer);
-    try testing.expectEqualStrings("bitmap", got[2].key);
+    try testing.expectEqualStrings("bmp-retain", got[2].key);
     try testing.expect(got[2].kind == .reserved);
 }
 
@@ -890,6 +1015,29 @@ test "keys that need the disk or the machine are accepted and noted" {
     defer c.deinit();
     try testing.expectEqual(@as(usize, 4), d.ignoredSlice().len);
     try testing.expect(d.ignoredSlice()[0].kind == .unsupported);
+}
+
+test "bitmap, bmp-colors, bmp-table and bmp-timer" {
+    var c = try parse(testing.allocator, "bitmap = /boot/b.bmp\nbmp-colors = 7,,0,0,7\nbmp-table = 10,5,2,8,30,6\nbmp-timer = 60p,400p,15,1\nimage = /k\nlabel = k\n", null);
+    defer c.deinit();
+    try testing.expectEqualStrings("/boot/b.bmp", c.bitmap.?);
+    try testing.expectEqual(@as(?u8, 7), c.bmp_colors.?.fg);
+    try testing.expectEqual(@as(?u8, null), c.bmp_colors.?.bg);
+    try testing.expectEqual(@as(?u8, 7), c.bmp_colors.?.hbg);
+    const t = c.bmp_table.?;
+    try testing.expectEqual(@as(u16, 72), t.x);
+    try testing.expectEqual(@as(u16, 64), t.y);
+    try testing.expectEqual(@as(u8, 2), t.cols);
+    try testing.expectEqual(@as(u8, 6), t.rows); // the spill
+    try testing.expectEqual(@as(u16, 240), t.xsep);
+    try testing.expectEqual(@as(u16, 60), c.bmp_timer.?.x);
+    try testing.expectEqual(@as(?u8, 15), c.bmp_timer.?.fg);
+    var n = try parse(testing.allocator, "bmp-timer = none\nimage = /k\nlabel = k\n", null);
+    defer n.deinit();
+    try testing.expect(n.bmp_timer_none and n.bmp_timer == null);
+    try testing.expectError(error.Syntax, parse(testing.allocator, "bmp-table = 10\n", null));
+    try testing.expectError(error.Syntax, parse(testing.allocator, "bmp-table = 0,5\n", null));
+    try testing.expectError(error.Syntax, parse(testing.allocator, "bmp-colors = 1,2,3,4,5,6,7\n", null));
 }
 
 test "menu-title, menu-scheme and message" {

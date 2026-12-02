@@ -33,6 +33,8 @@ cp "$w/initrd1.img" "$w/root/boot/initrd1.img"
 cp "$w/initrd2.cpio" "$w/root/boot/initrd2.cpio"
 # EXTRA_FILE=path adds that file as /isos/test.iso (the loopback ISO test).
 if [ -n "${EXTRA_FILE:-}" ]; then mkdir -p "$w/root/isos"; cp "$EXTRA_FILE" "$w/root/isos/test.iso"; fi
+# BITMAP_FILE=path adds that file as /boot/menu.bmp (the graphics menu test).
+if [ -n "${BITMAP_FILE:-}" ]; then cp "$BITMAP_FILE" "$w/root/boot/menu.bmp"; fi
 # CONFIG_IN_ESP=1 puts the configuration on the ESP (\EFI\dklilo\dklilo.conf)
 # instead of on the root filesystem.
 [ -n "${CONFIG_IN_ESP:-}" ] || cp "$conf" "$w/root/boot/dklilo.conf"

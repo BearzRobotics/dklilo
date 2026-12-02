@@ -14,6 +14,7 @@ const std = @import("std");
 const config = @import("config.zig");
 const password = @import("password.zig");
 const console = @import("console.zig");
+const gfx = @import("gfx.zig");
 const Console = console.Console;
 const Key = console.Key;
 
@@ -217,6 +218,10 @@ const View = struct {
     /// The rows above the title (0 with no message).
     top: u16 = 0,
     message: []const u8 = "",
+    /// With a graphics menu: the screen the entries are drawn on, and the
+    /// row (over the picture) where questions are asked.
+    gfx: ?*gfx.Screen = null,
+    prompt_row: u16 = 0,
 };
 
 /// Fits `message` above the menu: as many of its lines as leave room for the
@@ -300,6 +305,12 @@ fn highlight(con: Console, cfg: *const config.Config, on: bool) void {
 }
 
 fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32, secure_boot: bool, v: View) void {
+    if (v.gfx) |g| {
+        con.clear();
+        g.drawEntries(cfg, sel);
+        if (remaining) |r| g.drawTimer(cfg, seconds(r));
+        return;
+    }
     if (attrOf(cfg, .text)) |a| con.setAttr(a);
     con.clear();
     var it = std.mem.splitScalar(u8, v.message, '\n');
@@ -338,6 +349,7 @@ fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32, se
 /// Rewrites only the countdown line, so the menu doesn't flicker while the
 /// timer runs.
 fn drawCountdown(con: Console, cfg: *const config.Config, remaining: u32, v: View) void {
+    if (v.gfx) |g| return g.drawTimer(cfg, seconds(remaining));
     con.moveTo(@intCast(v.top + 4 + listRows(con, cfg, v)), 0);
     var b: [48]u8 = undefined;
     const s = std.fmt.bufPrint(&b, "Booting in {d} s (any key stops)   ", .{seconds(remaining)}) catch "";
@@ -357,6 +369,9 @@ pub const State = struct {
     secure_boot: bool = false,
     /// The text of `message`, shown above the menu.
     message: []const u8 = "",
+    /// Draw the menu on this picture (`bitmap`) instead of as text; `run`'s
+    /// console must be this screen's.
+    gfx: ?*gfx.Screen = null,
 };
 
 /// Shows the menu and returns what to do, or null if there are no entries
@@ -373,7 +388,8 @@ pub fn run(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State)
 }
 
 fn runMenu(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State) ?Result {
-    const v = viewFor(con, cfg, state.message);
+    var v = viewFor(con, cfg, state.message);
+    if (state.gfx) |g| v = .{ .gfx = g, .prompt_row = gfx.rows - 3 };
     const after_failure = state.after_failure;
     if (cfg.entries.len == 0) return null;
     var sel = cfg.defaultIndex();
@@ -470,6 +486,7 @@ fn boot(cfg: *const config.Config, sel: usize, cmd_buf: []u8) Result {
 
 /// The screen row below the menu where questions are asked.
 fn promptRow(con: Console, cfg: *const config.Config, v: View) u16 {
+    if (v.gfx != null) return v.prompt_row;
     return @intCast(v.top + 6 + listRows(con, cfg, v));
 }
 
@@ -854,6 +871,32 @@ test "a menu-scheme draws a box round the entries, and none without one" {
     var f2 = FakeConsole{ .keys = &[_]Key{.enter} };
     _ = run(f2.con(), &plain, &buf, .{});
     try testing.expect(std.mem.indexOf(u8, f2.text[0..f2.text_len], "+--") == null);
+}
+
+test "a graphics menu draws on the picture, asks its questions low on the screen and boots the choice" {
+    var cfg = try config.parse(testing.allocator, "bmp-table = 10,5\nbmp-timer = 60p,400p,,0\ntimeout = 100\nimage = /a\nlabel = a\nimage = /b\nlabel = b\n", null);
+    defer cfg.deinit();
+    const Fake = struct {
+        keys: []const Key,
+        next: usize = 0,
+        shown: usize = 0,
+        fn flush(ctx: *anyopaque, _: []const u32, _: u32, _: u32) void {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            f.shown += 1;
+        }
+        fn getKey(ctx: *anyopaque, _: ?u32) Key {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            defer f.next += 1;
+            return f.keys[f.next];
+        }
+    };
+    var fake = Fake{ .keys = &[_]Key{ .timeout, .down, .enter } };
+    var screen = try gfx.Screen.init(testing.allocator, .{ .ctx = &fake, .flush = Fake.flush, .getKey = Fake.getKey }, null);
+    defer screen.deinit();
+    var buf: [64]u8 = undefined;
+    const r = run(screen.console(), &cfg, &buf, .{ .gfx = &screen });
+    try testing.expectEqual(@as(usize, 1), r.?.boot.index);
+    try testing.expect(fake.shown >= 2);
 }
 
 test "a long message is cut to leave room for the menu" {

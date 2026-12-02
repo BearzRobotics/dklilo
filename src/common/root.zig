@@ -10,6 +10,7 @@ pub const crc = fsread.crc;
 pub const config = @import("config.zig");
 pub const console = @import("console.zig");
 pub const menu = @import("menu.zig");
+pub const gfx = @import("gfx.zig");
 pub const volumes = @import("volumes.zig");
 pub const bootrecord = @import("bootrecord.zig");
 pub const password = @import("password.zig");
@@ -30,6 +31,7 @@ test {
     _ = config;
     _ = console;
     _ = menu;
+    _ = gfx;
     _ = volumes;
     _ = bootrecord;
     _ = password;

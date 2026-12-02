@@ -1241,7 +1241,7 @@ fn printIgnored(diag: *const common.config.Diagnostic) void {
         switch (kind) {
             .installer => out("note: {d} LILO installer key{s} ignored, not needed by dklilo:", .{ n, if (n == 1) " is" else "s are" }),
             .unsupported => out("note: {d} LILO key{s} ignored, for something dklilo does not do (writing to the disk, or telling machines apart):", .{ n, if (n == 1) " is" else "s are" }),
-            .reserved => out("note: LILO graphics-menu keys, accepted but without effect (dklilo has no graphics menu yet):", .{}),
+            .reserved => out("note: LILO keys accepted but without effect (the picture of a graphics menu cannot be kept for the kernel):", .{}),
         }
         for (diag.ignoredSlice()) |i| if (i.kind == kind) out(" {s}", .{i.key});
         out("\n", .{});
@@ -1299,6 +1299,25 @@ fn checkText(
         if (set.openFile(default_vol, m, null)) |o| {
             out("ok:   message {s} ({d} bytes{s})\n", .{ m, o.file.size, if (o.file.size > 65535) ", only the first 65535 are shown" else "" });
         } else |e| out("warn: message {s}: {s}; the menu is shown without it\n", .{ m, @errorName(e) });
+    }
+    if (cfg.bitmap) |b| {
+        if (set.readSpec(default_vol, b, null)) |data| {
+            defer gpa_global.free(data);
+            if (common.gfx.decodeBmp(gpa_global, data)) |decoded| {
+                var bmp = decoded;
+                defer bmp.deinit(gpa_global);
+                out("ok:   bitmap {s} ({d}x{d}, UEFI only; the BIOS loader shows the text menu)\n", .{ b, bmp.width, bmp.height });
+                if (bmp.width != common.gfx.width or bmp.height != common.gfx.height) out("warn: bitmap is not 640x480: a larger one is cut, a smaller one leaves black\n", .{});
+                const c = cfg.bmp_colors orelse common.config.BmpColors{};
+                const t = cfg.bmp_timer orelse common.config.BmpTimer{ .x = 0, .y = 0 };
+                for ([_]?u8{ c.fg, c.bg, c.sh, c.hfg, c.hbg, c.hsh, t.fg, t.bg, t.sh }) |idx| if (idx) |i| if (i >= bmp.palette_len) {
+                    out("warn: bmp-colors or bmp-timer names colour {d}, which the bitmap's palette ({d} colours) lacks; the default is used\n", .{ i, bmp.palette_len });
+                    break;
+                };
+            } else |e| out("warn: bitmap {s}: {s}; the text menu is shown instead\n", .{ b, @errorName(e) });
+        } else |e| out("warn: bitmap {s}: {s}; the text menu is shown instead\n", .{ b, @errorName(e) });
+    } else if (cfg.bmp_colors != null or cfg.bmp_table != null or cfg.bmp_timer != null or cfg.bmp_timer_none) {
+        out("warn: bmp-colors, bmp-table and bmp-timer do nothing without a 'bitmap'\n", .{});
     }
     if (cfg.menu_title) |t| if (t.len > 37) out("warn: menu-title is longer than LILO's 37 characters; a narrow screen cuts it off\n", .{});
     if (!cfg.passwordUsable()) {

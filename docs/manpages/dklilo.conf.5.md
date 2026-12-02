@@ -304,6 +304,52 @@ time.
 After a boot fails, or returns to the loader, the menu is shown and waits for a
 key, even if the configuration would boot without it.
 
+## GRAPHICS MENU
+
+On UEFI, a picture can be the background of the menu, as in LILO's `bitmap`
+menu. The keys are LILO's, and a `lilo.conf` that has them keeps its picture.
+The BIOS loader ignores them and shows the text menu.
+
+`bitmap = FILE`
+:   An uncompressed BMP of 640x480 pixels, with 1, 4, 8 or 24 bits per pixel
+    (LILO's own pictures have 4). The path is read as `image` is. A picture of
+    another size is cut or leaves black. If the file is missing or not usable,
+    or the firmware has no graphics output, or the screen is smaller than
+    640x480, the loader says why and shows the text menu instead.
+
+`bmp-colors = FG,BG,SH,HFG,HBG,HSH`
+:   The colours of the entries, as numbers of the picture's palette: text,
+    background and shadow, then the same for the selected entry. Any may be
+    left out: no background means the picture shows through, no shadow means
+    none. Without this key the text is light grey and the selected entry is
+    black on grey. A 24-bit picture has no palette, so the defaults are used.
+
+`bmp-table = X,Y,NCOL,NROW,XSEP,SPILL`
+:   Where the entries go. `X` and `Y` are the top left corner in character
+    cells (columns 1 to 80, rows 1 to 30; the cell is 8x16 pixels). A `p`
+    after a number makes it pixels. `NCOL` columns (up to 5) of `NROW` entries
+    each, with `XSEP` character cells from one column's left edge to the next's,
+    and `SPILL` entries in a column before the next one is used (at most
+    `NROW`). Only `X` and `Y` are needed; the table is then one column of
+    ten. Without the key the table is at column 11, row 11. A longer list
+    scrolls to keep the selection in view.
+
+`bmp-timer = X,Y,FG,BG,SH`
+:   Where the countdown is shown (as seconds), and its colours. Without this
+    key no countdown is drawn; `bmp-timer = none` says so outright.
+
+Only the entries and the countdown are drawn over the picture; the picture
+should hold the title and any help text. The keys are the text menu's: arrows,
+Enter, `e`, `m`, and `single-key`. The password and command-line prompts are
+drawn in the same font, on black, over the picture.
+
+dklilo draws its own 8x16 text (the firmware's text screen cannot be used over a
+picture), and shows the 640x480 picture at the largest whole-number scale that
+fits the screen, centred on black: on a 1920x1080 screen it is doubled. The
+screen's mode is not changed unless `resolution` says so. `dklilo check` opens
+the picture and reports its size, a missing file, and colour numbers the
+palette doesn't have.
+
 ## LILO COMPATIBILITY
 
 A `lilo.conf` can be used as a start. The syntax is the same, and these LILO
@@ -331,9 +377,8 @@ which dklilo never writes to; `nokbdefault`, `nokbdisable`, `vmdefault`,
 machine, from a headless or virtual one. `dklilo check` lists them on a line
 of their own.
 
-`bitmap`, `bmp-colors`, `bmp-table`, `bmp-timer` and `bmp-retain` belong to
-LILO's graphics menu, which dklilo does not have yet. They are accepted and
-do nothing, so that a file written for it keeps working when it arrives.
+`bmp-retain` (keep the picture for the kernel) is accepted and does nothing.
+The other graphics-menu keys work; see GRAPHICS MENU.
 
 `root = current` means the root of the running system, which a boot loader
 cannot know: no `root=` is passed, and `dklilo check` says so.
@@ -384,4 +429,4 @@ can remove or replace the password. See `docs/secure-boot.md`.
 `dklilo`(1). `dklilo config` writes a first configuration, and `dklilo check` verifies a configuration with the same code the loader uses:
 every `image` and `initrd` must exist, labels must be unique.
 
-This page describes dklilo version 0.0.7-rc.1.
+This page describes dklilo version 0.0.7-rc.2.

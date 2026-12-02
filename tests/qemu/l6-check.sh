@@ -180,15 +180,14 @@ image lilokeys <<'C'
 map = /boot/map
 lba32
 compact
-bitmap = /boot/lilo.bmp
-bmp-colors = 1,,0,2,,0
+bmp-retain
 timeout = 50
 image = /boot/vmlinuz
     label = linux
     lba32
 C
 expect "LILO installer keys are accepted and listed once" lilokeys pass "3 LILO installer keys are ignored, not needed by dklilo: map lba32 compact"
-expect "LILO graphics keys are listed as reserved" lilokeys pass "graphics-menu keys.*bitmap bmp-colors"
+expect "bmp-retain is listed as accepted without effect" lilokeys pass "without effect.*bmp-retain"
 
 # ---- LILO's menu keys ------------------------------------------------------
 image lilomenu <<'C'
@@ -234,6 +233,51 @@ image = /boot/vmlinuz
 C
 expect "nowarn silences warnings" nowarned pass "all files found"
 if grep -q "^warn:\|^ *warn:" "$d/out.txt"; then bad "nowarn: a warning was printed"; fi
+
+# ---- the graphics menu's picture ------------------------------------------
+python3 -I - "$d/files/boot/menu.bmp" <<'PY'
+import struct, sys
+w, h = 640, 480
+pal = [(0, 0, 0), (0, 0, 192), (255, 255, 255)]
+data = bytes([1]) * (w * h)
+off = 54 + 4 * len(pal)
+hdr = b"BM" + struct.pack("<IHHI", off + len(data), 0, 0, off)
+hdr += struct.pack("<IiiHHIIiiII", 40, w, h, 1, 8, 0, len(data), 0, 0, len(pal), 0)
+open(sys.argv[1], "wb").write(hdr + b"".join(bytes([b, g, r, 0]) for r, g, b in pal) + data)
+PY
+image bmpok <<'C'
+bitmap = /boot/menu.bmp
+bmp-colors = 2,,,0,2
+bmp-table = 10,5
+image = /boot/vmlinuz
+    label = linux
+C
+expect "a usable bitmap is reported with its size" bmpok pass "bitmap /boot/menu.bmp (640x480"
+image bmpcolor <<'C'
+bitmap = /boot/menu.bmp
+bmp-colors = 9
+image = /boot/vmlinuz
+    label = linux
+C
+expect "a colour the palette lacks is warned about" bmpcolor pass "lacks"
+image bmpmissing <<'C'
+bitmap = /boot/none.bmp
+image = /boot/vmlinuz
+    label = linux
+C
+expect "a missing bitmap is only a warning" bmpmissing pass "text menu is shown instead"
+image bmpbad <<'C'
+bitmap = /boot/vmlinuz
+image = /boot/vmlinuz
+    label = linux
+C
+expect "a bitmap that is not a BMP is only a warning" bmpbad pass "NotBmp"
+image bmpalone <<'C'
+bmp-table = 10,5
+image = /boot/vmlinuz
+    label = linux
+C
+expect "bmp keys without a bitmap are noted" bmpalone pass "do nothing without"
 
 # ---- a filesystem with a journal to replay (FS-11) --------------------------
 image unclean <<'C'

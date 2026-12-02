@@ -91,7 +91,7 @@ Update the README and the compatibility section of `dklilo.conf.5.md` to
 list what is supported, ignored and reserved; run the whole suite and
 `tests/package-files.sh`; release candidate, hardware test, then 0.0.7.
 
-## Later: graphics menu
+## Graphics menu (UEFI part done)
 
 `bitmap`, `bmp-colors`, `bmp-table`, `bmp-timer`, `bmp-retain`. UEFI first,
 on the graphics output protocol that `resolution` already uses; BIOS needs

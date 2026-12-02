@@ -1,7 +1,8 @@
 # Graphics menu: design sketch
 
-Status: proposal, nothing implemented. Goal: LILO's `bitmap` menu, drawn
-on UEFI first and on BIOS later.
+Status: the UEFI part is built (`src/common/gfx.zig`, `src/common/font8x16.zig`, `src/uefi/main.zig`; test `tests/qemu/l17-uefi-bitmap.sh`). The BIOS/VESA part is not. As built: the picture is not resolution-matched; it is scaled by a whole number and centred, and `resolution` is the only thing that changes the mode. Command-line editing and passwords use the same font, on black over the picture.
+
+Goal: LILO's `bitmap` menu, drawn on UEFI first and on BIOS later.
 
 ## What LILO does
 

@@ -95,7 +95,9 @@ the plan is [docs/roadmap-lilo-compat.md](docs/roadmap-lilo-compat.md)).
 - BIOS chainloading: `boot-as`, `master-boot` and `map-drive` with `to`
   redirect BIOS drive codes for the system that is started.
 - `resolution = WxH` (UEFI) was added in 0.0.6.
-- The graphics menu keys (`bitmap`, `bmp-*`) are accepted and do nothing yet.
+- Graphics menu (UEFI): `bitmap`, `bmp-colors`, `bmp-table` and `bmp-timer`
+  draw a 640x480 BMP behind the menu, scaled by a whole number on big
+  screens. The BIOS loader keeps the text menu. See `dklilo.conf(5)`.
 - The UEFI loaders grew by about 10%; the limit for each is now 640 KiB.
 
 ## Upgrading from 0.0.5

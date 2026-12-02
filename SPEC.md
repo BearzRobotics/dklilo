@@ -620,6 +620,21 @@ Details settled while building L0-L3 that the sections above leave open.
 - **Done when:** a DKRescue ISO placed on an ext4 partition boots through a
   dklilo entry on both firmware types, and the same entry works from btrfs.
 
+### L11 — Graphics menu (UEFI, post-v1)
+- `bitmap`, `bmp-colors`, `bmp-table`, `bmp-timer` (LILO's keys) show a
+  640x480 BMP behind the menu. `src/common/gfx.zig` decodes the BMP (1, 4, 8
+  and 24 bits, uncompressed), draws the entries and the countdown into a
+  640x480 canvas with a built-in 8x16 font (`font8x16.zig`, from DejaVu Sans
+  Mono), and offers the screen as a `Console` so the password prompt and the
+  command-line editor work unchanged. The UEFI loader shows the canvas with
+  GOP `Blt`, scaled by the largest whole number that fits and centred.
+- Any failure (no GOP, screen under 640x480, unreadable or unsupported
+  file) prints a line and falls back to the text menu; it never blocks a
+  boot. The BIOS loader ignores the keys; a VESA version is not built.
+- **Done when:** `tests/qemu/l17-uefi-bitmap.sh` passes (pixels of the
+  picture and the selected entry in the screendump, at scales 1 and 2, and
+  the fallback).
+
 ## 10. Decisions
 
 Resolved from the original open questions:

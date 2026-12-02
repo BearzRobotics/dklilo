@@ -153,6 +153,72 @@ fn setResolution(res: common.config.Resolution) void {
     }
 }
 
+// ---- graphics menu -----------------------------------------------------------
+
+/// The `bitmap` menu: the canvas of `common.gfx` shown on the graphics output,
+/// scaled up by a whole number and centred.
+const GfxMenu = struct {
+    gop: *uefi.protocol.GraphicsOutput,
+    scale: u32,
+    x0: usize,
+    y0: usize,
+    /// The scaled rows being shown.
+    buf: []u32,
+    screen: common.gfx.Screen,
+
+    fn flush(ctx: *anyopaque, canvas: []const u32, y0: u32, y1: u32) void {
+        const self: *GfxMenu = @ptrCast(@alignCast(ctx));
+        const s = self.scale;
+        common.gfx.scaleRows(self.buf, canvas, y0, y1, s);
+        const px: [*]uefi.protocol.GraphicsOutput.BltPixel = @ptrCast(self.buf.ptr);
+        self.gop.blt(px, .blt_buffer_to_video, 0, 0, self.x0, self.y0 + y0 * s, common.gfx.width * s, (y1 - y0) * s, 0) catch {};
+    }
+
+    fn getKey(_: *anyopaque, timeout_ms: ?u32) common.console.Key {
+        return UefiConsole.getKey(&UefiConsole.dummy, timeout_ms);
+    }
+};
+
+/// Why the graphics menu is not used; the text menu follows.
+fn gfxFailed(comptime fmt: []const u8, args: anytype) ?*GfxMenu {
+    say("bitmap: " ++ fmt ++ ", showing the text menu\r\n", args);
+    _ = UefiConsole.getKey(&UefiConsole.dummy, 2500);
+    return null;
+}
+
+/// Sets up the graphics menu for `cfg.bitmap`, or says why it can't be.
+fn openGfx(set: *common.volumes.Set, vol: *common.volumes.Volume, cfg: *const common.config.Config) ?*GfxMenu {
+    const spec = cfg.bitmap orelse return null;
+    const bs = uefi.system_table.boot_services.?;
+    const gop = (bs.locateProtocol(uefi.protocol.GraphicsOutput, null) catch null) orelse return gfxFailed("no graphics output", .{});
+    const info = gop.mode.info;
+    const w = info.horizontal_resolution;
+    const h = info.vertical_resolution;
+    const scale = common.gfx.scaleFor(w, h);
+    if (scale == 0) return gfxFailed("the screen ({d}x{d}) is smaller than 640x480", .{ w, h });
+    const data = set.readSpec(vol, spec, null) catch |e| return gfxFailed("cannot read {s}: {s}", .{ spec, @errorName(e) });
+    defer allocator.free(data);
+    var bmp = common.gfx.decodeBmp(allocator, data) catch |e| return gfxFailed("{s}: {s}", .{ spec, @errorName(e) });
+    defer bmp.deinit(allocator);
+
+    const self = allocator.create(GfxMenu) catch return gfxFailed("out of memory", .{});
+    const buf = allocator.alloc(u32, common.gfx.width * common.gfx.height * scale * scale) catch return gfxFailed("out of memory", .{});
+    self.* = .{
+        .gop = gop,
+        .scale = scale,
+        .x0 = (w - common.gfx.width * scale) / 2,
+        .y0 = (h - common.gfx.height * scale) / 2,
+        .buf = buf,
+        .screen = undefined,
+    };
+    self.screen = common.gfx.Screen.init(allocator, .{ .ctx = self, .flush = GfxMenu.flush, .getKey = GfxMenu.getKey }, bmp) catch return gfxFailed("out of memory", .{});
+    // Black around the picture, and no text cursor over it.
+    var black = uefi.protocol.GraphicsOutput.BltPixel{ .blue = 0, .green = 0, .red = 0 };
+    gop.blt(@ptrCast(&black), .blt_video_fill, 0, 0, 0, 0, w, h, 0) catch {};
+    UefiConsole.out().enableCursor(false) catch {};
+    return self;
+}
+
 fn say(comptime fmt: []const u8, args: anytype) void {
     var buf: [512]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
@@ -696,11 +762,20 @@ pub fn main() void {
             return manual(&set, con, null);
         };
         if (cfg.resolution) |res| setResolution(res);
+        const picture = openGfx(&set, f.vol, &cfg);
         var failed = false; // from then on, only a key starts anything
         while (true) {
             var cmd: [common.menu.max_cmdline]u8 = undefined;
-            const result = common.menu.run(con, &cfg, &cmd, .{ .after_failure = failed, .secure_boot = secure_boot, .message = readMessage(&set, f.vol, &cfg) }) orelse
-                return manual(&set, con, &cfg);
+            const menu_con = if (picture) |g| g.screen.console() else con;
+            const ran = common.menu.run(menu_con, &cfg, &cmd, .{
+                .after_failure = failed,
+                .secure_boot = secure_boot,
+                .message = readMessage(&set, f.vol, &cfg),
+                .gfx = if (picture) |g| &g.screen else null,
+            });
+            // Back to the text screen for whatever follows.
+            if (picture != null) con.clear();
+            const result = ran orelse return manual(&set, con, &cfg);
             failed = true;
             const choice = switch (result) {
                 .boot => |choice| choice,
