@@ -21,6 +21,8 @@
 //!   0x88000-0x8FFFF  32 KiB disk bounce buffer
 //!   0x90000          boot_params, 0x91000 kernel command line
 
+const std = @import("std");
+
 pub const regs_addr = 0x6F00;
 pub const scratch_addr = 0x6C00;
 pub const dap_addr = 0x6E00;
@@ -86,7 +88,87 @@ pub fn chainBootSector(drive: u8) noreturn {
     chain_boot_sector(drive, part_entry_addr);
 }
 
+extern const int13_hook: u8;
+extern const int13_hook_end: u8;
+
+// Layout of the handler's data, at the start of it (see the asm below).
+const hook_orig = 2;
+const hook_count = 6;
+const hook_table = 8;
+
+/// How many drive-number pairs the hook handles.
+pub const max_pairs = 8;
+
+/// Makes BIOS disk calls (int 13h) use other drive codes than the caller
+/// names: a call for `pair[0]` goes to `pair[1]`. The handler sits in the last
+/// kilobyte of conventional memory, which is taken off the size the BIOS
+/// reports, so that what is started next leaves it alone. False if there is no
+/// room or the memory size looks wrong.
+pub fn mapDrives(pairs: []const [2]u8) bool {
+    if (pairs.len == 0) return true;
+    if (pairs.len > max_pairs) return false;
+    // The BIOS data area's memory size is at an odd address: two bytes.
+    const bda: *volatile [2]u8 = @ptrFromInt(0x413);
+    const kb: u16 = @as(u16, bda[1]) << 8 | bda[0];
+    if (kb < 64 or kb > 640) return false;
+    const base: u32 = (@as(u32, kb) - 1) * 1024;
+    const start = @intFromPtr(&int13_hook);
+    const len = @intFromPtr(&int13_hook_end) - start;
+    const dst: [*]u8 = @ptrFromInt(base);
+    const src: [*]const u8 = @ptrFromInt(start);
+    @memcpy(dst[0..len], src[0..len]);
+    // The vector we replace, as `offset, segment`, for the handler to jump to.
+    const vec: *volatile [2]u16 = @ptrFromInt(0x13 * 4);
+    std.mem.writeInt(u16, dst[hook_orig..][0..2], vec[0], .little);
+    std.mem.writeInt(u16, dst[hook_orig + 2 ..][0..2], vec[1], .little);
+    std.mem.writeInt(u16, dst[hook_count..][0..2], @intCast(pairs.len), .little);
+    for (pairs, 0..) |pair, i| {
+        dst[hook_table + i * 2] = pair[0];
+        dst[hook_table + i * 2 + 1] = pair[1];
+    }
+    vec[0] = 0;
+    vec[1] = @intCast(base >> 4);
+    const smaller: [2]u8 = @bitCast(@as(u16, @intCast(kb - 1)));
+    bda.* = smaller;
+    return true;
+}
+
 comptime {
+    // The int 13h handler `mapDrives` installs. It is position independent and
+    // refers to its own data through cs, so it can sit anywhere.
+    asm (
+        \\ .section .rodata
+        \\ .code16
+        \\ .intel_syntax noprefix
+        \\ .global int13_hook
+        \\ int13_hook:
+        \\   .byte 0xEB, 22         # jmp short to the code, past the data:
+        \\   .long 0                # +2: the vector replaced (offset, segment)
+        \\   .word 0                # +6: how many pairs there are
+        \\   .zero 16               # +8: the pairs, `from`, `to`
+        \\   push si                # +24
+        \\   push cx
+        \\   mov cx, cs:[6]
+        \\   mov si, 8
+        \\ 1:
+        \\   jcxz 2f
+        \\   cmp dl, cs:[si]
+        \\   je 3f
+        \\   add si, 2
+        \\   dec cx
+        \\   jmp 1b
+        \\ 3:
+        \\   mov dl, cs:[si + 1]
+        \\ 2:
+        \\   pop cx
+        \\   pop si
+        \\   .byte 0x2E, 0xFF, 0x2E  # jmp far cs:[2]
+        \\   .word 2
+        \\ .global int13_hook_end
+        \\ int13_hook_end:
+        \\ .code32
+        \\ .text
+    );
     asm (
         \\ .section .text.entry, "ax"
         \\ .code16

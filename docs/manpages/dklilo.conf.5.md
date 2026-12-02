@@ -160,6 +160,33 @@ replaces a global one, as in LILO, while `addappend` adds to whichever
 :   A second name for the entry. `default` may use it. It must differ from
     every label and alias.
 
+`boot-as = N`
+:   BIOS only, `other` entries. The drive code (decimal, or hexadecimal with
+    `0x`) the system is told it boots from. If dklilo itself was loaded from
+    another drive code, BIOS disk calls (int 13h) are redirected as the system
+    starts: calls for N reach the disk it is on, and calls for the code that
+    disk really has reach what N was. DOS and Windows boot sectors that insist
+    on `0x80` need it when the system is on a second disk. Before the first
+    entry it applies to all `other` entries, and `master-boot` in an entry
+    overrides it.
+
+`master-boot`
+:   BIOS only, `other` entries. Like `boot-as`, with the code 0x80 for a hard
+    disk (0 for a floppy), whatever the disk really is. It is decided at boot
+    time. Before the first entry it applies to all `other` entries and
+    `boot-as` in an entry overrides it.
+
+`map-drive = N` and `to = M`
+:   BIOS only, `other` entries. Each `map-drive` line is followed by a `to`
+    line: BIOS calls for drive N are sent to drive M. To swap two drives, give
+    two pairs. Up to four pairs. They are added to whatever `boot-as` or
+    `master-boot` says.
+
+    The hook that does all this lives in the last kilobyte of conventional
+    memory, which is taken off the size the BIOS reports so that the next
+    system does not use it. The UEFI loader ignores these three keys: UEFI has
+    no drive codes.
+
 `label = NAME`
 :   The name shown in the menu. Must be unique. Default: the file name of
     `image`, or the `other` target.
@@ -290,12 +317,18 @@ need: `map`, `backup`, `force-backup`, `compact`, `install`, `fix-table`,
 `menu` and `bmp` interfaces; dklilo has one menu.) `dklilo check` lists the
 ones a file uses, once each; the loader says nothing.
 
+`loader`, `table` and `unsafe` (of `other`) are accepted and ignored too:
+dklilo has one chain loader of its own, and passes on the partition entry
+without needing a table.
+
 These LILO keys are accepted, anywhere in the file and with or without a
-value, and also do nothing, for things dklilo doesn't do: `lock` and
-`fallback` store a command line on the disk, which dklilo never writes to;
-`nokbdefault`, `nokbdisable`, `vmdefault`, `vmwarn` and `vmdisable` depend on
-telling a PC with a keyboard, or a real machine, from a headless or virtual
-one. `dklilo check` lists them on a line of their own.
+value, and also do nothing, for things dklilo doesn't do: `change` (with
+`automatic`, `partition`, `set`, `activate` and `deactivate`) rewrites
+partition tables; `lock` and `fallback` store a command line on the disk,
+which dklilo never writes to; `nokbdefault`, `nokbdisable`, `vmdefault`,
+`vmwarn` and `vmdisable` depend on telling a PC with a keyboard, or a real
+machine, from a headless or virtual one. `dklilo check` lists them on a line
+of their own.
 
 `bitmap`, `bmp-colors`, `bmp-table`, `bmp-timer` and `bmp-retain` belong to
 LILO's graphics menu, which dklilo does not have yet. They are accepted and

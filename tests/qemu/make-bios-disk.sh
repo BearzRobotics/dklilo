@@ -10,6 +10,8 @@
 # Set FAKE_WINDOWS=1 (mbr only) to add a second, NTFS-looking partition whose
 # boot sector is the fake from fake-ntfs-vbr.py.
 #
+# FAKE_VBR=fake-drive-vbr.py picks another fake boot sector (in tests/qemu).
+#
 # NO_BOOTLOADER=1 leaves stage 1/2 out (the installer test installs them).
 #
 # Usage: make-bios-disk.sh <out.img> <dklilo.conf> [mbr|gpt]
@@ -67,7 +69,7 @@ S
 fi
 dd if="$w/root.img" of="$out" bs=512 seek=2048 conv=notrunc,sparse 2>/dev/null
 if [ -n "${FAKE_WINDOWS:-}" ]; then
-    python3 "$here/tests/qemu/fake-ntfs-vbr.py" "$w/vbr.bin"
+    python3 "$here/tests/qemu/${FAKE_VBR:-fake-ntfs-vbr.py}" "$w/vbr.bin"
     dd if="$w/vbr.bin" of="$out" bs=512 seek=$((2048 + root_sectors)) conv=notrunc 2>/dev/null
 fi
 [ -n "${NO_BOOTLOADER:-}" ] && exit 0

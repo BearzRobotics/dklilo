@@ -280,7 +280,8 @@ fn bootLinux(
 /// Loads another operating system's boot sector and jumps to it. `target` is
 /// `windows` (find the NTFS boot partition) or a partition of the boot disk: a
 /// number (`2`), or a device name ending in one (`/dev/sda2`).
-fn chainload(set: *common.volumes.Set, target: []const u8) void {
+fn chainload(set: *common.volumes.Set, chain: common.config.Entry) void {
+    const target = chain.target;
     const vol = if (std.mem.eql(u8, target, "windows"))
         set.findWindowsBoot(0)
     else blk: {
@@ -325,8 +326,34 @@ fn chainload(set: *common.volumes.Set, target: []const u8) void {
     entry[7] = 0xFF;
     std.mem.writeInt(u32, entry[8..12], lba, .little);
     std.mem.writeInt(u32, entry[12..16], std.math.cast(u32, v.region.len / v.region.dev.sector_size) orelse std.math.maxInt(u32), .little);
+    // The drive the system is told it boots from, and BIOS calls that are
+    // sent to another drive: `boot-as`, `master-boot` and `map-drive`.
+    const drive = rm.driveNumber();
+    var dl = drive;
+    var pairs: [rm.max_pairs][2]u8 = undefined;
+    var n: usize = 0;
+    const wanted: ?u8 = switch (chain.drive) {
+        .none => null,
+        .boot_as => |x| x,
+        .master => if (drive >= 0x80) 0x80 else 0,
+    };
+    if (wanted) |x| if (x != drive) {
+        dl = x;
+        pairs[0] = .{ x, drive };
+        pairs[1] = .{ drive, x };
+        n = 2;
+    };
+    for (chain.maps[0..chain.map_count]) |m| {
+        if (n == pairs.len) break;
+        pairs[n] = m;
+        n += 1;
+    }
+    if (!rm.mapDrives(pairs[0..n])) {
+        say("\r\nCannot remap the BIOS drives for '{s}'.", .{target});
+        return;
+    }
     con.clear();
-    rm.chainBootSector(rm.driveNumber());
+    rm.chainBootSector(dl);
 }
 
 // ---- main ----------------------------------------------------------------------
@@ -450,7 +477,7 @@ export fn stage2_main() callconv(.c) noreturn {
                             _ = c.getKey(null);
                         },
                         .chain => {
-                            chainload(&set, entry.target);
+                            chainload(&set, entry);
                             _ = c.getKey(null);
                         },
                     }

@@ -182,7 +182,7 @@ ordinary unit tests long before they run on bare metal.
 |---|---|---|
 | `stage1.bin` | 440 bytes | The MBR code area before the disk signature. |
 | `stage2.bin` | 512 KiB | Must fit in the 1 MiB gap after the MBR, or in a BIOS boot partition. |
-| `dklilo<ARCH>.efi` | 512 KiB each | Keeps the ESP footprint small; enforced by a build check. |
+| `dklilo<ARCH>.efi` | 640 KiB each | Keeps the ESP footprint small; enforced by a build check. (It was 512 KiB until 0.0.7 work: the RISC-V loader, which bundles compiler-rt, had 2 KiB left.) |
 
 Every shipped Zig binary (stage 2, the UEFI loaders and the `dklilo` tool) is
 built `ReleaseSafe`: an index out of bounds or an integer overflow stops with

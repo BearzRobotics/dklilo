@@ -196,12 +196,17 @@ pub fn build(b: *std.Build) void {
     }
     size_checks[efi_tags.len] = .{ .name = "stage2.bin", .file = stage2_bin.getOutput() };
     for (size_checks) |item| {
+        // stage 2 has 512 KiB to live in; a UEFI loader is allowed 640 KiB.
+        const is_stage2 = std.mem.eql(u8, item.name, "stage2.bin");
         const check = b.addSystemCommand(&.{
-            "sh",                                                                               "-c",
-            "[ \"$(wc -c < \"$1\")\" -le 524288 ] || { echo \"$2 exceeds 512 KiB\"; exit 1; }", "sh",
+            "sh", "-c",
+            "[ \"$(wc -c < \"$1\")\" -le \"$3\" ] || { echo \"$2 exceeds $4\"; exit 1; }",
+            "sh",
         });
         check.addFileArg(item.file);
         check.addArg(item.name);
+        check.addArg(if (is_stage2) "524288" else "655360");
+        check.addArg(if (is_stage2) "512 KiB" else "640 KiB");
         b.getInstallStep().dependOn(&check.step);
     }
 

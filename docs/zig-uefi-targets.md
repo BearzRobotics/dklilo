@@ -67,7 +67,8 @@ on real hardware.
   a unit test and by reading the image back with `mtools`.
 * The loaders are built `ReleaseSafe`. In 0.0.5 they are about 190 KiB
   (`thumb`), 235 KiB (AArch64), 250 KiB (x86_64) and 480 KiB (RISC-V), against
-  a limit of 512 KiB. The RISC-V one is larger mostly because compiler-rt is
+  a limit of 512 KiB (640 KiB from the 0.0.7 work, which grew every loader by
+  about 10%). The RISC-V one is larger mostly because compiler-rt is
   bundled; to fit, it is also built without debug information, unwind tables
   and frame pointers, which the other three don't need to be.
 

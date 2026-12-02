@@ -76,6 +76,8 @@ pub const Diagnostic = struct {
     }
 };
 
+pub const max_maps = 4;
+
 pub const EntryKind = enum { linux, chain };
 
 /// What an entry asks of the password: LILO's `bypass` (and `restricted = no`)
@@ -109,6 +111,11 @@ pub const Entry = struct {
     alias: ?[]const u8 = null,
     /// `optional`: `dklilo check` only warns when its files are missing.
     optional: bool = false,
+    /// `boot-as` / `master-boot` (chainload entries).
+    drive: DriveRule = .none,
+    /// `map-drive = A` with `to = B`: BIOS calls for drive A go to drive B.
+    maps: [max_maps][2]u8 = undefined,
+    map_count: u8 = 0,
     /// `read-only` (true) or `read-write` (false): passed as `ro` or `rw`.
     read_only: ?bool = null,
     /// `vga=`: `normal`, `ext`, `ask` or a number, passed as `vga=`.
@@ -125,7 +132,12 @@ pub const Entry = struct {
     line: usize = 0,
 };
 
+/// How an `other =` entry renumbers the BIOS drive it boots: `boot-as = N`
+/// gives the drive code N; `master-boot` gives 0x80 (0 for a floppy).
+pub const DriveRule = union(enum) { none, boot_as: u8, master };
+
 pub const Defaults = struct {
+    drive: DriveRule = .none,
     root: ?[]const u8 = null,
     append: ?[]const u8 = null,
     addappend: ?[]const u8 = null,
@@ -234,6 +246,11 @@ fn cleanValue(raw: []const u8) Error![]const u8 {
     return v;
 }
 
+/// A BIOS drive code: decimal, or hexadecimal with `0x`.
+fn parseNum8(s: []const u8) Error!u8 {
+    return std.fmt.parseInt(u8, s, 0) catch error.Syntax;
+}
+
 fn parseNum(comptime T: type, s: []const u8) Error!T {
     return std.fmt.parseInt(T, s, 10) catch error.Syntax;
 }
@@ -264,6 +281,9 @@ pub const lilo_ignored = [_][]const u8{
     "static-BIOS-codes",            "suppress-boot-time-BIOS-data",
     "noraid",                       "raid-extra-boot",        "nodevcache",
     "el-torito-bootable-CD", "verbose",
+    // `other =`: LILO's own chain loader file and a partition table to pass on.
+    // dklilo's chain loader hands over the partition entry itself.
+    "loader", "table", "unsafe",
 };
 
 /// LILO keys for things dklilo doesn't do: `lock` and `fallback` store a
@@ -272,6 +292,8 @@ pub const lilo_ignored = [_][]const u8{
 /// VMware. Accepted, with or without a value, and do nothing.
 pub const lilo_unsupported = [_][]const u8{
     "lock", "fallback", "nokbdefault", "nokbdisable", "vmdefault", "vmwarn", "vmdisable",
+    // `change`, with the rules under it, rewrites partition tables.
+    "change", "automatic", "partition", "set", "activate", "deactivate",
 };
 
 /// LILO's graphics-menu keys: accepted and without effect until dklilo has a
@@ -284,7 +306,7 @@ fn inList(list: []const []const u8, key: []const u8) bool {
 }
 
 /// Keys that may be given once, globally or once per entry.
-const single_keys = [_][]const u8{ "timeout", "delay", "default", "boot", "password", "serial", "resolution", "menu-title", "menu-scheme", "message", "label", "alias", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
+const single_keys = [_][]const u8{ "timeout", "delay", "default", "boot", "password", "serial", "resolution", "menu-title", "menu-scheme", "message", "label", "alias", "boot-as", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
 
 /// Whether a line is continued on the next one: it ends in a backslash and is
 /// not a comment.
@@ -312,6 +334,8 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
         owned.deinit(allocator);
     }
     var delay: ?u32 = null;
+    var pending_map: ?u8 = null; // a `map-drive` still waiting for its `to`
+    var pending_line: usize = 0;
 
     var seen: u32 = 0; // `single_keys` already given in this part of the file
     var line_no: usize = 0;
@@ -362,6 +386,17 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
             if (entries.items.len != 0) return error.MisplacedKey;
             const on = flag(diag, line_no, key, value);
             if (key[0] == 'u') cfg.unattended = on else cfg.nowarn = on;
+            continue;
+        }
+        if (std.mem.eql(u8, key, "master-boot")) {
+            const rule: DriveRule = if (flag(diag, line_no, key, value)) .master else .none;
+            if (entries.items.len == 0) {
+                cfg.defaults.drive = rule;
+            } else {
+                const e = &entries.items[entries.items.len - 1];
+                if (e.kind != .chain) return error.MisplacedKey;
+                e.drive = rule;
+            }
             continue;
         }
         if (std.mem.eql(u8, key, "single-key")) {
@@ -420,6 +455,10 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
 
         if (std.mem.eql(u8, key, "image") or std.mem.eql(u8, key, "other")) {
             if (value.len == 0) return error.MissingValue;
+            if (pending_map != null) {
+                if (diag) |d| d.line = pending_line;
+                return error.MissingValue;
+            }
             try finishEntry(allocator, &entries, &initrds);
             const kind: EntryKind = if (key[0] == 'i') .linux else .chain;
             try entries.append(allocator, .{
@@ -448,6 +487,8 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
                 if (it.next() != null) Diagnostic.warn(diag, .{ .line = line_no, .key = key, .kind = .ignored_value });
                 if (baud == 0 or baud > 115200) return error.Syntax;
                 cfg.serial = .{ .port = port, .baud = baud };
+            } else if (std.mem.eql(u8, key, "boot-as")) {
+                cfg.defaults.drive = .{ .boot_as = try parseNum8(value) };
             } else if (std.mem.eql(u8, key, "boot")) {
                 if (value.len == 0) return error.MissingValue;
                 cfg.boot = value;
@@ -499,6 +540,20 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
         } else if (std.mem.eql(u8, key, "addappend")) {
             if (e.kind != .linux) return error.MisplacedKey;
             e.addappend = value;
+        } else if (std.mem.eql(u8, key, "boot-as")) {
+            if (e.kind != .chain) return error.MisplacedKey;
+            e.drive = .{ .boot_as = try parseNum8(value) };
+        } else if (std.mem.eql(u8, key, "map-drive")) {
+            if (e.kind != .chain) return error.MisplacedKey;
+            if (pending_map != null) return error.MissingValue;
+            pending_map = try parseNum8(value);
+            pending_line = line_no;
+        } else if (std.mem.eql(u8, key, "to")) {
+            const from = pending_map orelse return error.MisplacedKey;
+            if (e.map_count == max_maps) return error.Syntax;
+            e.maps[e.map_count] = .{ from, try parseNum8(value) };
+            e.map_count += 1;
+            pending_map = null;
         } else if (std.mem.eql(u8, key, "password")) {
             if (value.len != 64 and !std.mem.startsWith(u8, value, password.prefix)) return error.Syntax;
             e.password = value;
@@ -528,6 +583,10 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
             return error.MisplacedKey;
         } else return error.UnknownKey;
     }
+    if (pending_map != null) {
+        if (diag) |d| d.line = pending_line;
+        return error.MissingValue;
+    }
     try finishEntry(allocator, &entries, &initrds);
 
     cfg.entries = try entries.toOwnedSlice(allocator);
@@ -539,6 +598,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
         e.restricted = e.access != .open;
         e.mandatory = e.access == .mandatory;
         if (df.optional) e.optional = true;
+        if (e.kind == .chain and e.drive == .none) e.drive = df.drive;
         if (e.kind != .linux) continue;
         if (e.root == null) e.root = df.root;
         if (e.append == null) e.append = df.append;
@@ -667,14 +727,14 @@ fn finishEntry(
 }
 
 fn isEntryKey(k: []const u8) bool {
-    inline for (.{ "label", "root", "append", "addappend", "literal", "vga", "ramdisk", "read-only", "read-write", "initrd", "subvol", "iso", "restricted", "mandatory", "bypass", "alias" }) |n| {
+    inline for (.{ "label", "root", "append", "addappend", "literal", "vga", "ramdisk", "read-only", "read-write", "initrd", "subvol", "iso", "restricted", "mandatory", "bypass", "alias", "map-drive", "to", "master-boot" }) |n| {
         if (std.mem.eql(u8, k, n)) return true;
     }
     return false;
 }
 
 fn isGlobalKey(k: []const u8) bool {
-    inline for (.{ "timeout", "default", "delay", "boot", "prompt", "single-key", "unattended", "nowarn", "serial", "password", "resolution", "menu-title", "menu-scheme", "message" }) |n| {
+    inline for (.{ "timeout", "default", "delay", "boot", "boot-as", "prompt", "single-key", "unattended", "nowarn", "serial", "password", "resolution", "menu-title", "menu-scheme", "message" }) |n| {
         if (std.mem.eql(u8, k, n)) return true;
     }
     return false;
@@ -856,6 +916,38 @@ test "boot, unattended and nowarn" {
     try testing.expectEqualStrings("/dev/sda", c.boot.?);
     try testing.expect(c.unattended and c.nowarn);
     try testing.expectError(error.MisplacedKey, parse(testing.allocator, "image = /k\nboot = /dev/sda\n", null));
+}
+
+test "boot-as, master-boot and map-drive" {
+    const text =
+        \\master-boot
+        \\image = /k
+        \\other = /dev/sda2
+        \\other = /dev/sda3
+        \\  boot-as = 0x81
+        \\other = /dev/sda4
+        \\  map-drive = 0x80
+        \\  to = 0x81
+        \\  map-drive = 129
+        \\  to = 128
+        \\  loader = chain
+        \\  table = /dev/sda
+        \\  change
+        \\    automatic
+        \\
+    ;
+    var d = Diagnostic{};
+    var c = try parse(testing.allocator, text, &d);
+    defer c.deinit();
+    try testing.expect(c.entries[0].drive == .none); // a Linux entry
+    try testing.expect(c.entries[1].drive == .master);
+    try testing.expectEqual(@as(u8, 0x81), c.entries[2].drive.boot_as);
+    try testing.expectEqual(@as(u8, 2), c.entries[3].map_count);
+    try testing.expectEqual([2]u8{ 0x81, 0x80 }, c.entries[3].maps[1]);
+    try testing.expectEqual(@as(usize, 4), d.ignoredSlice().len);
+    try testing.expectError(error.MissingValue, parse(testing.allocator, "other = windows\nmap-drive = 0x80\n", null));
+    try testing.expectError(error.MisplacedKey, parse(testing.allocator, "image = /k\nboot-as = 0x80\n", null));
+    try testing.expectError(error.MisplacedKey, parse(testing.allocator, "other = windows\nto = 0x80\n", null));
 }
 
 test "resolution key" {

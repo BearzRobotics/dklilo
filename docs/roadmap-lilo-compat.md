@@ -70,7 +70,12 @@ and it has one menu). `boot=` is used by `install-bios --config` only.
   `nowarn`, `unattended`, `install=` (`text` and `menu` only).
 - Test: installer tests in the chroot VM.
 
-## Batch 6: BIOS chainloading
+## Batch 6: BIOS chainloading (done)
+
+Implemented: `boot-as`, `master-boot`, `map-drive`/`to`, with an int 13h hook
+in the last kilobyte of conventional memory (QEMU test with two disks; no real
+hardware yet). `loader`, `table` and `unsafe` are ignored, `change` and its
+rules are unsupported (they rewrite partition tables).
 
 The riskiest batch: these touch boot sectors and drive numbers.
 
