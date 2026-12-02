@@ -95,4 +95,4 @@ list what is supported, ignored and reserved; run the whole suite and
 
 `bitmap`, `bmp-colors`, `bmp-table`, `bmp-timer`, `bmp-retain`. UEFI first,
 on the graphics output protocol that `resolution` already uses; BIOS needs
-VESA, a separate piece of work. Add to SPEC.md section 9 when it starts.
+VESA, a separate piece of work. Design sketch: `docs/graphics-menu-design.md`.
