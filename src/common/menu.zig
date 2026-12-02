@@ -34,26 +34,53 @@ pub const Choice = struct {
 /// take (their `COMMAND_LINE_SIZE` of 2048, less the terminating zero).
 pub const max_cmdline = 2047;
 
-/// Builds the default kernel command line for an entry: `root=`, then
-/// `append`, then (for a loopback ISO entry) `iso-scan/filename=` with the
-/// path of the ISO file, which distribution initramfs scripts understand.
+/// Builds the default kernel command line for an entry: `root=`, `ro` or
+/// `rw`, `vga=`, `ramdisk_size=`, `append`, `addappend`, then (for a loopback
+/// ISO entry) `iso-scan/filename=` with the path of the ISO file, which
+/// distribution initramfs scripts understand. With `literal`, that text takes
+/// the place of everything but the ISO path.
 pub fn buildCmdline(entry: config.Entry, buf: []u8) []const u8 {
     if (entry.kind != .linux) return buf[0..0];
     var n: usize = 0;
     const iso_path: ?[]const u8 = if (entry.iso) |i| config.specPath(i) else null;
-    const parts = [_]?[]const u8{
-        if (entry.root != null) "root=" else null,
-        entry.root,
-        if (entry.root != null and (entry.append != null or iso_path != null)) " " else null,
-        entry.append,
-        if (entry.append != null and iso_path != null) " " else null,
-        if (iso_path != null) "iso-scan/filename=" else null,
-        iso_path,
-    };
+    var ramdisk: [32]u8 = undefined;
+    var parts: [10]?[]const u8 = @splat(null);
+    if (entry.literal) |l| {
+        parts[0] = l;
+    } else {
+        if (entry.root) |r| {
+            parts[0] = "root=";
+            parts[1] = r;
+        }
+        if (entry.read_only) |ro| parts[2] = if (ro) "ro" else "rw";
+        if (entry.vga) |v| {
+            parts[3] = "vga=";
+            parts[4] = v;
+        }
+        if (entry.ramdisk_kib) |k| {
+            if (k > 0) parts[5] = std.fmt.bufPrint(&ramdisk, "ramdisk_size={d}", .{k}) catch null;
+        }
+        parts[6] = entry.append;
+        parts[7] = entry.addappend;
+    }
+    if (iso_path) |p| {
+        parts[8] = "iso-scan/filename=";
+        parts[9] = p;
+    }
+    // Words are separated by a space; "root=" and "vga=" join their value.
+    var need_space = false;
+    var glue = false;
     for (parts) |maybe| if (maybe) |p| {
+        if (p.len == 0) continue;
+        if (need_space and !glue and n < buf.len) {
+            buf[n] = ' ';
+            n += 1;
+        }
         const take = @min(p.len, buf.len - n);
         @memcpy(buf[n..][0..take], p[0..take]);
         n += take;
+        need_space = true;
+        glue = p[p.len - 1] == '=';
     };
     return buf[0..n];
 }
@@ -471,6 +498,20 @@ const sample =
     \\other = windows
     \\  label = w
 ;
+
+test "the command line puts root, ro, vga, ramdisk, append, addappend in order" {
+    var cfg = try config.parse(testing.allocator, "image = /k\nroot = /dev/x\nread-only\nvga = ext\nramdisk = 8k\nappend = \"quiet\"\naddappend = \"debug\"\n", null);
+    defer cfg.deinit();
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings("root=/dev/x ro vga=ext ramdisk_size=8 quiet debug", buildCmdline(cfg.entries[0], &buf));
+}
+
+test "literal replaces everything but the ISO path" {
+    var cfg = try config.parse(testing.allocator, "image = /k\nroot = /dev/x\nappend = \"quiet\"\nliteral = \"single\"\niso = /i.iso\n", null);
+    defer cfg.deinit();
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings("single iso-scan/filename=/i.iso", buildCmdline(cfg.entries[0], &buf));
+}
 
 test "countdown boots the default after the timeout" {
     var cfg = try config.parse(testing.allocator, sample, null);

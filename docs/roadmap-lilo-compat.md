@@ -12,7 +12,7 @@ Method, for every batch: implement, add unit tests and QEMU tests, update
 
 0.0.6 is released first, from the current `main`.
 
-## Batch 1: tolerance
+## Batch 1: tolerance (done)
 
 An old file loads. Nothing here changes how anything boots.
 
@@ -28,7 +28,11 @@ An old file loads. Nothing here changes how anything boots.
   accepted, and `check` says they have no effect yet.
 - Test: a real-world `lilo.conf` parses; unknown keys still fail.
 
-## Batch 2: kernel command line
+## Batch 2: kernel command line (done)
+
+Also: a trailing backslash joins lines, as in LILO. `vga` and `ramdisk` are
+passed on the kernel command line (`vga=`, `ramdisk_size=`) rather than
+written into the boot header.
 
 - `delay` (same as `timeout`), `read-only`, `read-write`, `ramdisk`, `vga`
   (`normal`, `ext`, `ask`, a number), `literal`, `addappend`, `root=current`.

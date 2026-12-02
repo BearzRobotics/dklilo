@@ -46,6 +46,10 @@ an ISO written to a stick).
 :   Tenths of a second before the default entry boots. `0` boots at once
     without a menu. Absent: wait forever.
 
+`delay = N`
+:   LILO's name for the same wait as `timeout`, in tenths of a second. If both
+    are given, `timeout` counts.
+
 `default = LABEL`
 :   The entry to boot by default. It must exist. Absent: the first entry.
 
@@ -88,6 +92,12 @@ an ISO written to a stick).
 
 ## ENTRY KEYS
 
+The keys `root`, `append`, `addappend`, `read-only`, `read-write`, `vga` and
+`ramdisk` may also be given before the first entry. They are then the
+defaults of every Linux entry that doesn't give its own; an entry's `append`
+replaces a global one, as in LILO, while `addappend` adds to whichever
+`append` applies.
+
 `image = PATH`
 :   Starts a Linux entry. The path of the kernel (a bzImage; on UEFI it must
     have the EFI stub).
@@ -113,6 +123,30 @@ an ISO written to a stick).
 
 `append = "OPTIONS"`
 :   Added to the kernel command line after `root=`.
+
+`addappend = "OPTIONS"`
+:   Added after `append`: a global `append` for all entries plus options of
+    this entry's own.
+
+`literal = "COMMAND LINE"`
+:   The whole kernel command line. It replaces `root`, `read-only`,
+    `read-write`, `vga`, `ramdisk`, `append` and `addappend`. Not allowed
+    before the first entry. (An `iso` entry still gets its
+    `iso-scan/filename=`.)
+
+`read-only`, `read-write`
+:   Pass `ro` or `rw`, which says how the kernel first mounts the root.
+
+`vga = MODE`
+:   Passes `vga=`: `normal`, `ext` (or `extended`), `ask`, or a number in
+    decimal or `0x` hexadecimal. It matters on BIOS; UEFI kernels ignore it.
+
+`ramdisk = SIZE`
+:   Passes `ramdisk_size=` in KiB. The size is a number, with `k` (the
+    default) or `m`. `0` passes nothing, and so cancels a global one.
+
+The command line is built in this order: `root=`, `ro` or `rw`, `vga=`,
+`ramdisk_size=`, `append`, `addappend`.
 
 `initrd = PATH`
 :   An initramfs. May be repeated; the files are concatenated in order, each
@@ -188,6 +222,12 @@ the loader says nothing.
 `bitmap`, `bmp-colors`, `bmp-table`, `bmp-timer` and `bmp-retain` belong to
 LILO's graphics menu, which dklilo does not have yet. They are accepted and
 do nothing, so that a file written for it keeps working when it arrives.
+
+`root = current` means the root of the running system, which a boot loader
+cannot know: no `root=` is passed, and `dklilo check` says so.
+
+A line ending in a backslash is joined to the next one, as in LILO; the
+next line's leading blanks are dropped.
 
 Any other key that is not described on this page makes the file unusable
 (`dklilo check` names the line), as before. The plan for the rest of LILO's

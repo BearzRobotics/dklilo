@@ -1262,6 +1262,7 @@ fn checkText(
     for (diag.warningSlice()) |w| switch (w.kind) {
         .repeated => out("warn: line {d}: '{s}' is given again; the last one counts\n", .{ w.line, w.key }),
         .ignored_value => out("warn: line {d}: part of the value of '{s}' is ignored\n", .{ w.line, w.key }),
+        .root_current => out("warn: line {d}: root = current means nothing to a boot loader: no root= is passed, so the kernel uses the root it was built with\n", .{w.line}),
     };
     printIgnored(&diag);
     var problems: u32 = 0;

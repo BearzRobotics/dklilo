@@ -43,7 +43,7 @@ pub const Diagnostic = struct {
         reserved: bool,
     };
 
-    pub const Warning = struct { line: usize, key: []const u8, kind: enum { repeated, ignored_value } };
+    pub const Warning = struct { line: usize, key: []const u8, kind: enum { repeated, ignored_value, root_current } };
 
     fn warn(self: ?*Diagnostic, w: Warning) void {
         const d = self orelse return;
@@ -86,8 +86,29 @@ pub const Entry = struct {
     /// are read from. The kernel is told where the file is.
     iso: ?[]const u8 = null,
     restricted: bool = false,
+    /// `read-only` (true) or `read-write` (false): passed as `ro` or `rw`.
+    read_only: ?bool = null,
+    /// `vga=`: `normal`, `ext`, `ask` or a number, passed as `vga=`.
+    vga: ?[]const u8 = null,
+    /// `ramdisk=`: the size of the RAM disk in KiB, passed as `ramdisk_size=`
+    /// (0: none).
+    ramdisk_kib: ?u32 = null,
+    /// `addappend=`: added after `append`.
+    addappend: ?[]const u8 = null,
+    /// `literal=`: the whole command line, instead of `root=`, `append` and
+    /// the rest.
+    literal: ?[]const u8 = null,
     /// Line of the `image`/`other` that started the entry, for diagnostics.
     line: usize = 0,
+};
+
+pub const Defaults = struct {
+    root: ?[]const u8 = null,
+    append: ?[]const u8 = null,
+    addappend: ?[]const u8 = null,
+    read_only: ?bool = null,
+    vga: ?[]const u8 = null,
+    ramdisk_kib: ?u32 = null,
 };
 
 pub const Resolution = struct { width: u32, height: u32 };
@@ -104,9 +125,17 @@ pub const Config = struct {
     /// `resolution = WxH`: the graphics mode the UEFI loader asks for. Null
     /// leaves the firmware's choice alone.
     resolution: ?Resolution = null,
+    /// What an entry that doesn't say otherwise gets (`root`, `append`,
+    /// `addappend`, `read-only`/`read-write`, `ramdisk` and `vga` before the
+    /// first entry). The parser has already copied them into the entries.
+    defaults: Defaults = .{},
     entries: []Entry = &.{},
+    /// Text built from lines joined by a trailing backslash.
+    owned: []const []u8 = &.{},
 
     pub fn deinit(self: *Config) void {
+        for (self.owned) |o| self.allocator.free(o);
+        self.allocator.free(self.owned);
         for (self.entries) |e| self.allocator.free(e.initrds);
         self.allocator.free(self.entries);
         self.* = undefined;
@@ -198,7 +227,14 @@ fn inList(list: []const []const u8, key: []const u8) bool {
 }
 
 /// Keys that may be given once, globally or once per entry.
-const single_keys = [_][]const u8{ "timeout", "default", "password", "serial", "resolution", "label", "root", "append", "subvol", "iso" };
+const single_keys = [_][]const u8{ "timeout", "delay", "default", "password", "serial", "resolution", "label", "root", "append", "addappend", "literal", "vga", "ramdisk", "subvol", "iso" };
+
+/// Whether a line is continued on the next one: it ends in a backslash and is
+/// not a comment.
+fn continues(raw: []const u8) bool {
+    const t = trim(raw);
+    return t.len > 0 and t[0] != '#' and t[t.len - 1] == '\\';
+}
 
 /// Parses `text`. On error, `diag` (if given) gets the offending line.
 pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic) Error!Config {
@@ -213,15 +249,45 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
     var initrds: std.ArrayList([]const u8) = .empty;
     defer initrds.deinit(allocator);
 
+    var owned: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (owned.items) |o| allocator.free(o);
+        owned.deinit(allocator);
+    }
+    var delay: ?u32 = null;
+
     var seen: u32 = 0; // `single_keys` already given in this part of the file
     var line_no: usize = 0;
     const body = if (std.mem.startsWith(u8, text, "\xEF\xBB\xBF")) text[3..] else text;
     var lines = std.mem.splitScalar(u8, body, '\n');
-    while (lines.next()) |line_raw| {
+    while (lines.next()) |first_raw| {
         line_no += 1;
+        const first_line = line_no;
         errdefer if (diag) |d| {
-            d.line = line_no;
+            d.line = first_line;
         };
+        var line_raw = first_raw;
+        // A backslash at the end of a line joins it to the next one.
+        if (continues(first_raw)) {
+            var joined: std.ArrayList(u8) = .empty;
+            errdefer joined.deinit(allocator);
+            var cur = first_raw;
+            var first = true;
+            while (true) {
+                const t = trim(cur);
+                const more = t.len > 0 and t[t.len - 1] == '\\';
+                const piece = if (more) t[0 .. t.len - 1] else t;
+                try joined.appendSlice(allocator, if (first) piece else std.mem.trimStart(u8, piece, " \t"));
+                first = false;
+                if (!more) break;
+                cur = lines.next() orelse break;
+                line_no += 1;
+            }
+            const text_owned = try joined.toOwnedSlice(allocator);
+            errdefer allocator.free(text_owned);
+            try owned.append(allocator, text_owned);
+            line_raw = text_owned;
+        }
         const line = trim(line_raw);
         if (line.len == 0 or line[0] == '#') continue;
 
@@ -246,6 +312,18 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
         }
         if (inList(&lilo_reserved, key)) {
             Diagnostic.noteIgnored(diag, key, true);
+            continue;
+        }
+        if (std.mem.eql(u8, key, "read-only") or std.mem.eql(u8, key, "read-write")) {
+            const on = flag(diag, line_no, key, value);
+            const v: ?bool = if (!on) null else std.mem.eql(u8, key, "read-only");
+            if (entries.items.len == 0) {
+                cfg.defaults.read_only = v;
+            } else {
+                const e = &entries.items[entries.items.len - 1];
+                if (e.kind != .linux) return error.MisplacedKey;
+                e.read_only = v;
+            }
             continue;
         }
         if (!has_value) return error.Syntax;
@@ -287,6 +365,20 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
                 if (it.next() != null) Diagnostic.warn(diag, .{ .line = line_no, .key = key, .kind = .ignored_value });
                 if (baud == 0 or baud > 115200) return error.Syntax;
                 cfg.serial = .{ .port = port, .baud = baud };
+            } else if (std.mem.eql(u8, key, "delay")) {
+                delay = try parseNum(u32, value);
+            } else if (std.mem.eql(u8, key, "root")) {
+                cfg.defaults.root = rootValue(diag, line_no, key, value);
+            } else if (std.mem.eql(u8, key, "append")) {
+                cfg.defaults.append = value;
+            } else if (std.mem.eql(u8, key, "addappend")) {
+                cfg.defaults.addappend = value;
+            } else if (std.mem.eql(u8, key, "vga")) {
+                cfg.defaults.vga = try vgaValue(value);
+            } else if (std.mem.eql(u8, key, "ramdisk")) {
+                cfg.defaults.ramdisk_kib = try ramdiskKib(value);
+            } else if (std.mem.eql(u8, key, "literal")) {
+                return error.MisplacedKey; // LILO: not in the global section
             } else if (std.mem.eql(u8, key, "resolution")) {
                 if (!std.ascii.eqlIgnoreCase(value, "auto")) {
                     const x = std.mem.indexOfAny(u8, value, "xX") orelse return error.Syntax;
@@ -307,10 +399,22 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
             e.label = value;
         } else if (std.mem.eql(u8, key, "root")) {
             if (e.kind != .linux) return error.MisplacedKey;
-            e.root = value;
+            e.root = rootValue(diag, line_no, key, value);
         } else if (std.mem.eql(u8, key, "append")) {
             if (e.kind != .linux) return error.MisplacedKey;
             e.append = value;
+        } else if (std.mem.eql(u8, key, "addappend")) {
+            if (e.kind != .linux) return error.MisplacedKey;
+            e.addappend = value;
+        } else if (std.mem.eql(u8, key, "literal")) {
+            if (e.kind != .linux) return error.MisplacedKey;
+            e.literal = value;
+        } else if (std.mem.eql(u8, key, "vga")) {
+            if (e.kind != .linux) return error.MisplacedKey;
+            e.vga = try vgaValue(value);
+        } else if (std.mem.eql(u8, key, "ramdisk")) {
+            if (e.kind != .linux) return error.MisplacedKey;
+            e.ramdisk_kib = try ramdiskKib(value);
         } else if (std.mem.eql(u8, key, "initrd")) {
             if (e.kind != .linux) return error.MisplacedKey;
             try initrds.append(allocator, value);
@@ -328,6 +432,18 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
     try finishEntry(allocator, &entries, &initrds);
 
     cfg.entries = try entries.toOwnedSlice(allocator);
+    cfg.owned = try owned.toOwnedSlice(allocator);
+    if (cfg.timeout == null) cfg.timeout = delay;
+    const df = cfg.defaults;
+    for (cfg.entries) |*e| {
+        if (e.kind != .linux) continue;
+        if (e.root == null) e.root = df.root;
+        if (e.append == null) e.append = df.append;
+        if (e.addappend == null) e.addappend = df.addappend;
+        if (e.read_only == null) e.read_only = df.read_only;
+        if (e.vga == null) e.vga = df.vga;
+        if (e.ramdisk_kib == null) e.ramdisk_kib = df.ramdisk_kib;
+    }
 
     // Labels must be unique, and `default` must name one.
     for (cfg.entries, 0..) |e, i| {
@@ -342,6 +458,48 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
     return cfg;
 }
 
+/// `root = current` means the running system's root, which a boot loader
+/// can't know: the kernel then uses the root it was built with, as LILO
+/// documents for an omitted `root`.
+fn rootValue(diag: ?*Diagnostic, line: usize, key: []const u8, value: []const u8) ?[]const u8 {
+    if (!std.mem.eql(u8, value, "current")) return value;
+    Diagnostic.warn(diag, .{ .line = line, .key = key, .kind = .root_current });
+    return null;
+}
+
+/// `vga =`: `normal`, `extended` or `ext`, `ask`, or a number in decimal or
+/// `0x` hexadecimal. Gives the word the kernel's `vga=` takes.
+fn vgaValue(value: []const u8) Error![]const u8 {
+    if (std.ascii.eqlIgnoreCase(value, "normal")) return "normal";
+    if (std.ascii.eqlIgnoreCase(value, "ask")) return "ask";
+    if (std.ascii.eqlIgnoreCase(value, "ext") or std.ascii.eqlIgnoreCase(value, "extended")) return "ext";
+    const hex = std.mem.startsWith(u8, value, "0x") or std.mem.startsWith(u8, value, "0X");
+    _ = (if (hex)
+        std.fmt.parseInt(u16, value[2..], 16)
+    else
+        std.fmt.parseInt(u16, value, 10)) catch return error.Syntax;
+    return value;
+}
+
+/// `ramdisk =` in KiB: a number with an optional `k` or `m`. Zero means no
+/// RAM disk: nothing is passed, and a global size is overridden.
+fn ramdiskKib(value: []const u8) Error!?u32 {
+    if (value.len == 0) return error.Syntax;
+    var digits = value;
+    var mult: u32 = 1;
+    switch (value[value.len - 1]) {
+        'k', 'K' => digits = value[0 .. value.len - 1],
+        'm', 'M' => {
+            digits = value[0 .. value.len - 1];
+            mult = 1024;
+        },
+        else => {},
+    }
+    const n = try parseNum(u32, digits);
+    const kib = std.math.mul(u32, n, mult) catch return error.Syntax;
+    return kib;
+}
+
 /// Attaches the pending `initrd` list to the last entry.
 fn finishEntry(
     allocator: std.mem.Allocator,
@@ -354,14 +512,14 @@ fn finishEntry(
 }
 
 fn isEntryKey(k: []const u8) bool {
-    inline for (.{ "label", "root", "append", "initrd", "subvol", "iso", "restricted" }) |n| {
+    inline for (.{ "label", "root", "append", "addappend", "literal", "vga", "ramdisk", "read-only", "read-write", "initrd", "subvol", "iso", "restricted" }) |n| {
         if (std.mem.eql(u8, k, n)) return true;
     }
     return false;
 }
 
 fn isGlobalKey(k: []const u8) bool {
-    inline for (.{ "timeout", "default", "prompt", "serial", "password", "resolution" }) |n| {
+    inline for (.{ "timeout", "default", "delay", "prompt", "serial", "password", "resolution" }) |n| {
         if (std.mem.eql(u8, k, n)) return true;
     }
     return false;
@@ -433,6 +591,66 @@ test "ignored keys are listed once each, and graphics keys marked reserved" {
     try testing.expect(!got[0].reserved);
     try testing.expectEqualStrings("bitmap", got[2].key);
     try testing.expect(got[2].reserved);
+}
+
+test "global kernel settings are defaults for every entry" {
+    const text =
+        \\root = /dev/sda1
+        \\append = "quiet"
+        \\read-only
+        \\vga = ask
+        \\ramdisk = 4m
+        \\delay = 30
+        \\image = /a
+        \\label = a
+        \\image = /b
+        \\label = b
+        \\root = /dev/sdb2
+        \\append = "debug"
+        \\addappend = "x=1"
+        \\read-write
+        \\vga = 0x317
+        \\ramdisk = 0
+        \\other = windows
+        \\
+    ;
+    var c = try parse(testing.allocator, text, null);
+    defer c.deinit();
+    try testing.expectEqual(@as(?u32, 30), c.timeout);
+    try testing.expectEqualStrings("/dev/sda1", c.entries[0].root.?);
+    try testing.expectEqualStrings("quiet", c.entries[0].append.?);
+    try testing.expectEqual(@as(?bool, true), c.entries[0].read_only);
+    try testing.expectEqualStrings("ask", c.entries[0].vga.?);
+    try testing.expectEqual(@as(?u32, 4096), c.entries[0].ramdisk_kib);
+    try testing.expectEqualStrings("/dev/sdb2", c.entries[1].root.?);
+    try testing.expectEqualStrings("debug", c.entries[1].append.?);
+    try testing.expectEqualStrings("x=1", c.entries[1].addappend.?);
+    try testing.expectEqual(@as(?bool, false), c.entries[1].read_only);
+    try testing.expectEqualStrings("0x317", c.entries[1].vga.?);
+    try testing.expectEqual(@as(?u32, 0), c.entries[1].ramdisk_kib);
+    // A chainload entry gets none of it.
+    try testing.expectEqual(@as(?[]const u8, null), c.entries[2].root);
+}
+
+test "timeout beats delay; bad values; literal is not global" {
+    var c = try parse(testing.allocator, "delay = 9\ntimeout = 5\n", null);
+    defer c.deinit();
+    try testing.expectEqual(@as(?u32, 5), c.timeout);
+    try testing.expectError(error.Syntax, parse(testing.allocator, "vga = sideways\n", null));
+    try testing.expectError(error.Syntax, parse(testing.allocator, "ramdisk = lots\n", null));
+    try testing.expectError(error.MisplacedKey, parse(testing.allocator, "literal = ro\n", null));
+    try testing.expectError(error.MisplacedKey, parse(testing.allocator, "other = windows\nvga = ask\n", null));
+}
+
+test "a backslash joins lines; root = current passes no root" {
+    const text = "image = /k\n  append = \"noapic acpi=off \\\n      pnpbios=off\"\n  root = current\nimage = /l\n";
+    var d = Diagnostic{};
+    var c = try parse(testing.allocator, text, &d);
+    defer c.deinit();
+    try testing.expectEqualStrings("noapic acpi=off pnpbios=off", c.entries[0].append.?);
+    try testing.expectEqual(@as(?[]const u8, null), c.entries[0].root);
+    try testing.expectEqual(@as(usize, 1), d.warningSlice().len);
+    try testing.expectEqual(@as(usize, 4), d.warningSlice()[0].line);
 }
 
 test "resolution key" {
