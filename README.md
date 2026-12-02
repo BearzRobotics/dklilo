@@ -99,6 +99,9 @@ command again. New in 0.0.6:
   one already there is replaced only with `--replace-config`, and kept as
   `dklilo.conf.old`.
 - `dklilo help` (or `--help`) describes every command and option.
+- New `resolution = WIDTHxHEIGHT` in `dklilo.conf` (UEFI): picks the graphics
+  mode, for a display where the firmware's choice makes the text tiny. Without
+  it, the firmware's mode is left alone.
 
 ## Upgrading from 0.0.4
 
