@@ -91,8 +91,9 @@ an ISO written to a stick).
     magenta, yellow, white); a capital foreground is the intense colour. Only
     the first part is needed: the highlight (the selected entry) defaults to
     the text colours reversed, and the border and title to the text colours.
-    `wr:bw:wr:Yr` is LILO's own scheme. dklilo draws no border yet, so that
-    part has no effect. On UEFI and BIOS the colours go to the screen, and on
+    `wr:bw:wr:Yr` is LILO's own scheme. With a `menu-scheme`, dklilo draws a
+    box of plain `+`, `-` and `|` characters round the entries in the border
+    colour; without one the menu has no box. On UEFI and BIOS the colours go to the screen, and on
     a serial line they are sent as ANSI escapes.
 
 `single-key`

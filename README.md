@@ -89,8 +89,8 @@ the plan is [docs/roadmap-lilo-compat.md](docs/roadmap-lilo-compat.md)).
   the first entry are defaults for every entry.
 - Menu keys: `alias`, `single-key`, `mandatory`, `bypass`, a global
   `restricted`, a `password` for one entry, `optional`, `unattended`,
-  `nowarn`, `message`, `menu-title` and `menu-scheme` (colours; no border
-  yet).
+  `nowarn`, `message`, `menu-title` and `menu-scheme` (colours and a box
+  round the entries).
 - Installer: `install-bios --config FILE` takes the disk from `boot =`.
 - BIOS chainloading: `boot-as`, `master-boot` and `map-drive` with `to`
   redirect BIOS drive codes for the system that is started.

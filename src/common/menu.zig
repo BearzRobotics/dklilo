@@ -267,6 +267,33 @@ fn attrOf(cfg: *const config.Config, which: enum { text, highlight, title }) ?u8
     };
 }
 
+/// Draws a box with plain ASCII (every console shows it alike) around the
+/// entry rows, in the scheme's border colour: only with a `menu-scheme`.
+fn drawBorder(con: Console, cfg: *const config.Config, v: View, rows: usize) void {
+    const sc = cfg.menu_scheme orelse return;
+    var longest: usize = 0;
+    for (cfg.entries) |e| longest = @max(longest, e.label.len);
+    // Marker, space, label, space; never in the last column (it can scroll).
+    const right: usize = @min(longest + 5, @as(usize, con.size().cols) -| 2);
+    if (right < 2) return;
+    con.setAttr(sc.border);
+    var line: [160]u8 = undefined;
+    const n = @min(right + 1, line.len);
+    @memset(line[0..n], '-');
+    line[0] = '+';
+    line[n - 1] = '+';
+    con.moveTo(@intCast(v.top + 1), 0);
+    con.puts(line[0..n]);
+    con.moveTo(@intCast(v.top + 2 + rows), 0);
+    con.puts(line[0..n]);
+    for (0..rows) |r| {
+        con.moveTo(@intCast(v.top + 2 + r), 0);
+        con.puts("|");
+        con.moveTo(@intCast(v.top + 2 + r), @intCast(n - 1));
+        con.puts("|");
+    }
+}
+
 /// The selected entry's colours, or the console's own highlight.
 fn highlight(con: Console, cfg: *const config.Config, on: bool) void {
     if (attrOf(cfg, if (on) .highlight else .text)) |a| con.setAttr(a) else con.setHighlight(on);
@@ -291,8 +318,10 @@ fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32, se
     // A long list scrolls just enough to keep the selection on screen.
     const rows = listRows(con, cfg, v);
     const first = if (sel < rows) 0 else sel - rows + 1;
+    drawBorder(con, cfg, v, rows);
+    highlight(con, cfg, false);
     for (cfg.entries[first..][0..rows], first.., 0..) |e, i, r| {
-        con.moveTo(@intCast(v.top + 2 + r), 0);
+        con.moveTo(@intCast(v.top + 2 + r), if (cfg.menu_scheme != null) 1 else 0);
         con.puts(if (r == 0 and first > 0) "^" else if (r == rows - 1 and i + 1 < cfg.entries.len) "v" else " ");
         con.moveTo(@intCast(v.top + 2 + r), 2);
         highlight(con, cfg, i == sel);
@@ -809,6 +838,22 @@ test "a message goes above the menu, a title replaces the name, a scheme sets co
     _ = run(f2.con(), &plain, &buf, .{ .after_failure = true });
     try testing.expectEqual(@as(usize, 0), f2.attrs_set);
     try testing.expect(std.mem.indexOf(u8, f2.text[0..f2.text_len], "dklilo boot menu") != null);
+}
+
+test "a menu-scheme draws a box round the entries, and none without one" {
+    var cfg = try config.parse(testing.allocator, "menu-scheme = wr:bw:Yb:Yr\nimage = /a\nlabel = a\nimage = /b\nlabel = bbbb\n", null);
+    defer cfg.deinit();
+    var buf: [64]u8 = undefined;
+    var f = FakeConsole{ .keys = &[_]Key{.enter} };
+    _ = run(f.con(), &cfg, &buf, .{});
+    const shown = f.text[0..f.text_len];
+    try testing.expect(std.mem.indexOf(u8, shown, "+--------+") != null);
+    try testing.expect(std.mem.count(u8, shown, "|") >= 4);
+    var plain = try config.parse(testing.allocator, "image = /a\nlabel = a\n", null);
+    defer plain.deinit();
+    var f2 = FakeConsole{ .keys = &[_]Key{.enter} };
+    _ = run(f2.con(), &plain, &buf, .{});
+    try testing.expect(std.mem.indexOf(u8, f2.text[0..f2.text_len], "+--") == null);
 }
 
 test "a long message is cut to leave room for the menu" {
