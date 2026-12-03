@@ -46,15 +46,15 @@ pub fn findMicrocode(names: []const []const u8, buf: *[microcode_names.len][]con
 }
 
 /// Whether a file name can be written in a configuration at all.
-fn writable(name: []const u8) bool {
+pub fn writable(name: []const u8) bool {
     return std.mem.indexOfAny(u8, name, "\"\r\n") == null;
 }
 
-fn isKernelName(name: []const u8) bool {
+pub fn isKernelName(name: []const u8) bool {
     return std.mem.startsWith(u8, name, "vmlinuz") or std.mem.startsWith(u8, name, "bzImage");
 }
 
-fn versionOf(name: []const u8) []const u8 {
+pub fn versionOf(name: []const u8) []const u8 {
     const i = std.mem.indexOfScalar(u8, name, '-') orelse return "";
     return name[i + 1 ..];
 }
@@ -62,7 +62,7 @@ fn versionOf(name: []const u8) []const u8 {
 /// How good a match `name` is as the initramfs of kernel `version`: lower is
 /// better, null is none. initrd.img-VER, initramfs-VER.img, initrd-VER.img,
 /// initramfs-VER, initrd-VER
-fn initrdRank(name: []const u8, version: []const u8) ?usize {
+pub fn initrdRank(name: []const u8, version: []const u8) ?usize {
     const prefixes = [_][]const u8{ "initrd.img", "initramfs", "initrd" };
     for (prefixes, 0..) |p, rank| {
         if (!std.mem.startsWith(u8, name, p)) continue;
@@ -81,7 +81,7 @@ fn initrdRank(name: []const u8, version: []const u8) ?usize {
 
 /// The best initramfs for `version`; the same one whatever order the
 /// directory was listed in.
-fn findInitrd(names: []const []const u8, version: []const u8) ?[]const u8 {
+pub fn findInitrd(names: []const []const u8, version: []const u8) ?[]const u8 {
     var best: ?[]const u8 = null;
     var best_rank: usize = 0;
     for (names) |name| {
@@ -96,7 +96,7 @@ fn findInitrd(names: []const []const u8, version: []const u8) ?[]const u8 {
 }
 
 /// Natural order: digit runs compare as numbers, so 6.9 < 6.10.
-fn versionLess(_: void, a: Kernel, b: Kernel) bool {
+pub fn versionLess(_: void, a: Kernel, b: Kernel) bool {
     return switch (versionCmp(a.version, b.version)) {
         .gt => true, // newest first
         .lt => false,
@@ -144,7 +144,7 @@ pub fn findKernels(allocator: std.mem.Allocator, names: []const []const u8) ![]K
     errdefer list.deinit(allocator);
     for (names) |n| {
         if (!isKernelName(n) or !writable(n)) continue;
-        if (std.mem.endsWith(u8, n, ".sig") or std.mem.endsWith(u8, n, ".old")) continue;
+        if (std.mem.endsWith(u8, n, ".sig") or std.mem.endsWith(u8, n, ".old") or std.mem.endsWith(u8, n, ".keep-stash")) continue;
         const v = versionOf(n);
         try list.append(allocator, .{ .image = n, .version = v, .initrd = findInitrd(names, v) });
     }
@@ -167,7 +167,7 @@ fn baseLabel(buf: []u8, index: usize, k: Kernel) []const u8 {
 }
 
 /// Writes `prefix/name` as a value, quoted if reading it back needs that.
-fn writePath(w: *std.Io.Writer, prefix: []const u8, name: []const u8) !void {
+pub fn writePath(w: *std.Io.Writer, prefix: []const u8, name: []const u8) !void {
     const quote = for ([_][]const u8{ prefix, name }) |part| {
         if (std.mem.indexOfAny(u8, part, "# \t") != null) break true;
     } else false;

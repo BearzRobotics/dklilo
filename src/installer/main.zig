@@ -16,6 +16,7 @@ const common = @import("common");
 const plan = @import("plan.zig");
 const fat12 = @import("fat12.zig");
 const genconfig = @import("genconfig.zig");
+const addmissing = @import("addmissing.zig");
 const bootvars = @import("bootvars.zig");
 const blockinfo = @import("blockinfo.zig");
 const mounts = @import("mounts.zig");
@@ -93,6 +94,13 @@ const help_text =
     \\      --root DEV                Root device to put in the entries
     \\      --append STR              Kernel options (default "ro quiet")
     \\      --no-windows              Add no Windows entry
+    \\
+    \\  config --add-missing         Add entries for kernels the configuration lacks
+    \\      --config FILE             The configuration (default /boot/dklilo.conf)
+    \\      --boot DIR                Where the kernels are (default /boot)
+    \\      --dry-run                 Show what would be added (exit 3 if anything)
+    \\      --no-backup               Do not keep the old file as FILE.old
+    \\      --yes                     Do not ask
     \\
     \\  check [CONF]                Check a configuration (default /boot/dklilo.conf)
     \\      --device DEV              Check the one on DEV, found as the loader would
@@ -1649,18 +1657,172 @@ fn detectWindows() bool {
     return false;
 }
 
+/// Where kernel paths start in the configuration: the path of `abs` inside
+/// the filesystem (or btrfs subvolume) that holds it.
+fn bootPrefix(abs: []const u8, boot_mount: ?mounts.Mount) ![]const u8 {
+    return if (boot_mount) |m| try m.pathOf(arena_global, abs) else std.mem.trimEnd(u8, abs, "/");
+}
+
+/// The value for `root =` that names `rd`: a PARTUUID where there is one,
+/// since device names can change between boots.
+fn rootSpec(rd: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, rd, "PARTUUID=") or std.mem.startsWith(u8, rd, "UUID=") or std.mem.startsWith(u8, rd, "LABEL=")) return rd;
+    const uuid_buf = arena_global.alloc(u8, 64) catch return rd;
+    if (partuuidOf(rd, uuid_buf)) |u| return std.fmt.allocPrint(arena_global, "PARTUUID={s}", .{u}) catch null;
+    if (std.mem.eql(u8, rd, "/dev/root")) return null;
+    err("dklilo: note: no PARTUUID for {s}; using the device name, which can change between boots\n", .{rd});
+    return rd;
+}
+
+const AddOptions = struct {
+    on: bool = false,
+    conf: ?[]const u8 = null,
+    boot: []const u8 = "/boot",
+    dry_run: bool = false,
+    backup: bool = true,
+    yes: bool = false,
+    root: ?[]const u8 = null,
+    append: ?[]const u8 = null,
+};
+
+/// `dklilo config --add-missing`: see addmissing.zig for what it does.
+fn addMissing(o: AddOptions) !u8 {
+    const conf_arg = o.conf orelse "/boot/dklilo.conf";
+    // Write to the file a symlink points at, not over the link.
+    const conf_path = canonical(conf_arg);
+    const text = Io.Dir.cwd().readFileAlloc(io_global, conf_path, arena_global, .limited(1 << 20)) catch |e| {
+        err("dklilo: cannot read {s}: {s}\n", .{ conf_arg, @errorName(e) });
+        return 1;
+    };
+    var diag = common.config.Diagnostic{};
+    var cfg = common.config.parse(gpa_global, text, &diag) catch |e| {
+        err("dklilo: {s}: line {d}: {s}; nothing written\n", .{ conf_arg, diag.line, @errorName(e) });
+        return 1;
+    };
+    defer cfg.deinit();
+
+    const abs = canonical(o.boot);
+    const prefix = try bootPrefix(abs, mountOf(abs));
+
+    var names: std.ArrayList([]const u8) = .empty;
+    var files: std.ArrayList(addmissing.File) = .empty;
+    const listed_ids = try arena_global.alloc(addmissing.ListedId, cfg.entries.len);
+    @memset(listed_ids, null);
+    {
+        var dir = Io.Dir.cwd().openDir(io_global, o.boot, .{ .iterate = true }) catch |e| {
+            err("dklilo: cannot open {s}: {s}\n", .{ o.boot, @errorName(e) });
+            return 1;
+        };
+        defer dir.close(io_global);
+        var it = dir.iterate();
+        while (try it.next(io_global)) |e| try names.append(arena_global, try arena_global.dupe(u8, e.name));
+        for (names.items) |n| {
+            if (!genconfig.isKernelName(n)) continue;
+            const st = dir.statFile(io_global, n, .{}) catch null;
+            try files.append(arena_global, .{ .name = n, .id = if (st) |s| s.inode else null });
+        }
+        // The inode behind each `image`, for names that are links to one.
+        for (cfg.entries, listed_ids) |e, *id| {
+            const n = addmissing.nameUnder(prefix, e.target) orelse continue;
+            if (dir.statFile(io_global, n, .{})) |st| id.* = st.inode else |_| {}
+        }
+    }
+
+    const fallback: ?addmissing.Fallback = if (o.root != null and o.append != null) .{ .root = o.root.?, .append = o.append.? } else null;
+    const result = addmissing.merge(arena_global, .{
+        .text = text,
+        .cfg = &cfg,
+        .listed_ids = listed_ids,
+        .names = names.items,
+        .files = files.items,
+        .prefix = prefix,
+        .fallback = fallback,
+    }) catch |e| switch (e) {
+        error.NoTemplate => {
+            err("dklilo: {s} has no Linux entry to copy from; give --root DEV and --append STR\n", .{conf_arg});
+            return 1;
+        },
+        else => return e,
+    } orelse {
+        out("nothing to add\n", .{});
+        return 0;
+    };
+
+    // What is written must be a configuration the loader reads.
+    var diag2 = common.config.Diagnostic{};
+    var again = common.config.parse(gpa_global, result.text, &diag2) catch |e| {
+        err("dklilo: the new entries do not parse ({s}, line {d}); nothing written\n", .{ @errorName(e), diag2.line });
+        return 1;
+    };
+    again.deinit();
+
+    var lines = std.mem.splitScalar(u8, std.mem.trim(u8, result.block, "\n"), '\n');
+    const show = o.dry_run or (!o.yes and (Io.File.stdin().isTty(io_global) catch false));
+    if (show) while (lines.next()) |l| out("+{s}\n", .{l});
+    if (o.dry_run) return 3;
+    if (show and !askYesNo("Add these entries? [y/N] ")) {
+        err("dklilo: nothing written\n", .{});
+        return 1;
+    }
+
+    Io.Dir.cwd().access(io_global, conf_path, .{ .write = true }) catch |e| {
+        err("dklilo: cannot write {s}: {s}\n", .{ conf_arg, @errorName(e) });
+        return 1;
+    };
+    var old_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const old_path = std.fmt.bufPrint(&old_buf, "{s}.old", .{conf_path}) catch {
+        err("dklilo: the name of {s} is too long\n", .{conf_arg});
+        return 1;
+    };
+    if (o.backup) safefile.write(io_global, Io.Dir.cwd(), old_path, text, true) catch |e| {
+        err("dklilo: cannot write {s}: {s}; nothing changed\n", .{ old_path, @errorName(e) });
+        return 1;
+    };
+    safefile.write(io_global, Io.Dir.cwd(), conf_path, result.text, true) catch |e| {
+        err("dklilo: cannot write {s}: {s}\n", .{ conf_arg, @errorName(e) });
+        return 1;
+    };
+    const joined = try std.mem.join(arena_global, ", ", result.labels);
+    out("added {d} entr{s} ({s})", .{ result.labels.len, if (result.labels.len == 1) "y" else "ies", joined });
+    if (o.backup) out("; the old file is {s}", .{old_path});
+    out("\n", .{});
+    return 0;
+}
+
+fn askYesNo(prompt: []const u8) bool {
+    out("{s}", .{prompt});
+    var buf: [64]u8 = undefined;
+    var r = Io.File.stdin().reader(io_global, &buf);
+    const line = r.interface.takeDelimiterExclusive('\n') catch return false;
+    const t = std.mem.trim(u8, line, " \r\t");
+    return std.ascii.eqlIgnoreCase(t, "y") or std.ascii.eqlIgnoreCase(t, "yes");
+}
+
 fn configCmd(args: []const [:0]const u8) !u8 {
     var boot: []const u8 = "/boot";
     var out_path: ?[]const u8 = null;
     var force = false;
     var root_dev: ?[]const u8 = null;
     var append: []const u8 = "ro quiet";
+    var append_given = false;
     var want_windows = true;
+    var add: AddOptions = .{};
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a: []const u8 = args[i];
         const has_next = i + 1 < args.len;
-        if (std.mem.eql(u8, a, "--boot") and has_next) {
+        if (std.mem.eql(u8, a, "--add-missing")) {
+            add.on = true;
+        } else if (std.mem.eql(u8, a, "--config") and has_next) {
+            i += 1;
+            add.conf = args[i];
+        } else if (std.mem.eql(u8, a, "--dry-run")) {
+            add.dry_run = true;
+        } else if (std.mem.eql(u8, a, "--no-backup")) {
+            add.backup = false;
+        } else if (std.mem.eql(u8, a, "--yes")) {
+            add.yes = true;
+        } else if (std.mem.eql(u8, a, "--boot") and has_next) {
             i += 1;
             boot = args[i];
         } else if (std.mem.eql(u8, a, "-o") and has_next) {
@@ -1672,6 +1834,7 @@ fn configCmd(args: []const [:0]const u8) !u8 {
         } else if (std.mem.eql(u8, a, "--append") and has_next) {
             i += 1;
             append = args[i];
+            append_given = true;
         } else if (std.mem.eql(u8, a, "--force")) {
             force = true;
         } else if (std.mem.eql(u8, a, "--mountinfo") and has_next) {
@@ -1681,6 +1844,14 @@ fn configCmd(args: []const [:0]const u8) !u8 {
             want_windows = false;
         } else return usage();
     }
+    if (add.on) {
+        if (out_path != null or force) return usage();
+        add.boot = boot;
+        add.root = if (root_dev) |r| rootSpec(r) else null;
+        add.append = if (append_given) append else null;
+        return addMissing(add);
+    }
+    if (add.conf != null or add.dry_run or !add.backup or add.yes) return usage();
 
     // List the boot directory.
     var names: std.ArrayList([]const u8) = .empty;
@@ -1706,7 +1877,7 @@ fn configCmd(args: []const [:0]const u8) !u8 {
     // where the configuration belongs too.
     const abs = canonical(boot);
     const boot_mount = mountOf(abs);
-    const prefix: []const u8 = if (boot_mount) |m| try m.pathOf(arena_global, abs) else std.mem.trimEnd(u8, abs, "/");
+    const prefix = try bootPrefix(abs, boot_mount);
 
     // The system these kernels are for: the one whose /boot this is, when it
     // is mounted somewhere (a new installation), else the one running.
@@ -1721,20 +1892,8 @@ fn configCmd(args: []const [:0]const u8) !u8 {
     if (root_mount == null) root_mount = mountOf("/");
     const root_src: ?[]const u8 = if (root_mount) |m| m.device() else null;
 
-    var uuid_buf: [64]u8 = undefined;
-    var root_buf: [128]u8 = undefined;
-    var root_val: ?[]const u8 = null;
     const rdev = root_dev orelse root_src;
-    if (rdev) |rd| {
-        if (std.mem.startsWith(u8, rd, "PARTUUID=") or std.mem.startsWith(u8, rd, "UUID=") or std.mem.startsWith(u8, rd, "LABEL=")) {
-            root_val = rd;
-        } else if (partuuidOf(rd, &uuid_buf)) |u| {
-            root_val = std.fmt.bufPrint(&root_buf, "PARTUUID={s}", .{u}) catch null;
-        } else if (!std.mem.eql(u8, rd, "/dev/root")) {
-            root_val = rd;
-            err("dklilo: note: no PARTUUID for {s}; using the device name, which can change between boots\n", .{rd});
-        }
-    }
+    const root_val: ?[]const u8 = if (rdev) |rd| rootSpec(rd) else null;
     if (root_val == null) err("dklilo: warning: could not work out the root device; pass --root\n", .{});
 
     // btrfs: kernels may live in a subvolume, and the kernel must be told which

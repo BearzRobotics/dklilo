@@ -85,6 +85,13 @@ The riskiest batch: these touch boot sectors and drive numbers.
 - Test: QEMU with two disks (Windows-style boot sector on the second);
   hardware test by the maintainer before release.
 
+## Adding kernels to an existing configuration (done)
+
+`dklilo config --add-missing` (0.0.7-rc.3): appends entries for new kernels and
+the `.old` previous kernel, leaving the rest of the file unchanged. Not done:
+the loader leaving out an `optional` entry whose files are missing, and
+`config` listing `.old` kernels in a first configuration.
+
 ## Release
 
 Update the README and the compatibility section of `dklilo.conf.5.md` to

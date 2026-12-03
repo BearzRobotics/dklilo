@@ -180,6 +180,9 @@ only with `--force`; see [the manual](docs/manpages/dklilo.1.md).
 # Generate a first config from /boot, the root PARTUUID and Windows detection
 dklilo config -o /boot/dklilo.conf
 
+# After a kernel upgrade: add entries for kernels the config lacks (--dry-run to preview)
+dklilo config --add-missing
+
 # Check it: parses the config and confirms every image/initrd exists,
 # using the same filesystem code as the boot loaders
 dklilo check /boot/dklilo.conf
@@ -212,6 +215,7 @@ Disks can be named as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX`, or any
 |---|---|
 | `dklilo check [conf]` | Validates the config against the real filesystems. |
 | `dklilo config` | Writes a first `dklilo.conf`. |
+| `dklilo config --add-missing` | Adds entries for kernels (and the `.old` previous kernel) the configuration lacks; nothing else changes. `--dry-run` shows them. |
 | `dklilo password` | Prints a `password =` line with a salted hash. |
 | `dklilo install-bios <disk>` | Installs the BIOS loader. |
 | `dklilo install-uefi <esp>` | Installs the UEFI loader and boot entry. |

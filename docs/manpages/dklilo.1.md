@@ -16,6 +16,8 @@ dklilo - install and check the dklilo boot loader
 
 **dklilo config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**]
 
+**dklilo config --add-missing** [**--config** *FILE*] [**--boot** *DIR*] [**--dry-run**] [**--no-backup**] [**--yes**] [**--root** *DEV*] [**--append** *STR*]
+
 **dklilo mkiso-images** *dir* [**--arch** *ARCH*] [**--loader** *FILE*]
 
 **dklilo efi-loader** *file* [**--arch** *ARCH*] [**--force**]
@@ -147,6 +149,29 @@ System Partition, list the writes first and ask for confirmation (see
     is parsed with the loader's own parser before it is written. **-o** never
     leaves a partly written file.
 
+**config --add-missing** [**--config** *FILE*] [**--boot** *DIR*] [**--dry-run**] [**--no-backup**] [**--yes**]
+:   Adds an entry for every kernel in *DIR* that *FILE* (default
+    `/boot/dklilo.conf`) does not list, and changes nothing else in it:
+    comments, order, `default`, passwords and hand edits stay byte for byte.
+    A kernel is listed when an `image` names the same file, by path or as a
+    hard link (same inode); several names for one file are one kernel, named
+    by the entry that exists, else the one ending in `.old`, else the
+    shortest. Names ending in `.keep-stash` are ignored. Each new entry is
+    appended after the last one, copied from the first Linux entry of *FILE*
+    that is not `optional` (its `root`, `append`, `vga` and the like; its
+    `label`, `alias`, passwords and `iso` are not), with its own `image` and
+    the initramfs found for it. The template's other `initrd` lines, such as
+    microcode, are kept; a template without `initrd` gets none. A name ending in `.old`
+    gets the label `LABEL (previous kernel)` and `optional`; any other the
+    label `LABEL RELEASE`, the release being read from the file name. The
+    result is parsed with the loader's parser before it is written, through a
+    temporary file that is renamed, and the old file is kept as `FILE.old`.
+    With nothing to add it prints `nothing to add` and writes nothing. On a
+    terminal it shows the added lines and asks, unless **--yes**. With no
+    Linux entry to copy from it needs **--root** and **--append**. Entries of
+    kernels whose files are gone are not removed. Not run by any package: the
+    configuration changes when you decide.
+
 **mkiso-images** *dir* [**--arch** *ARCH*]
 :   Writes `eltorito.bin`, `efiboot.img` and `mbr.bin` into the existing
     directory *dir*: the pieces **xorriso**(1) needs for a hybrid BIOS and
@@ -261,6 +286,24 @@ System Partition, list the writes first and ask for confirmation (see
 **--no-windows**
 :   (**config**) Do not add a Windows entry even if one is detected.
 
+**--add-missing**
+:   (**config**) Add the entries that are missing to an existing configuration
+    instead of writing a first one. Cannot be combined with **-o** or **--force**.
+
+**--config** *FILE*
+:   (**config --add-missing**) The configuration to update. Default:
+    `/boot/dklilo.conf`.
+
+**--dry-run**
+:   (**config --add-missing**) Print the lines that would be added, write
+    nothing, and exit with status 3 if there are any.
+
+**--no-backup**
+:   (**config --add-missing**) Do not keep the old file as `FILE.old`.
+
+**--yes**
+:   (**config --add-missing**) Do not ask before writing.
+
 **--iterations** *N*
 :   (**password**) How much work each check of the password takes.
 
@@ -277,6 +320,7 @@ supported. Disks may be given as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX` or any
 | 0 | Success, or help was asked for. |
 | 1 | The command failed, the user declined the confirmation, or **check** found a problem. A message is written to standard error. |
 | 2 | Invalid command-line usage; the usage summary is written to standard error. |
+| 3 | **config --add-missing --dry-run**: something would be added. |
 
 # FILES
 
@@ -441,5 +485,5 @@ Source code and issue tracker: <https://github.com/BearzRobotics/dklilo>
 
 # VERSION
 
-This manual describes dklilo version 0.0.7-rc.2.
+This manual describes dklilo version 0.0.7-rc.3.
 
