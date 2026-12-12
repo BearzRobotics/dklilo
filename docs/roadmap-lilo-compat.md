@@ -92,6 +92,10 @@ the `.old` previous kernel, leaving the rest of the file unchanged. Not done:
 the loader leaving out an `optional` entry whose files are missing, and
 `config` listing `.old` kernels in a first configuration.
 
+`--label-style=versioned` (0.0.7-rc.4) names entries `NAME VERSION` (NAME from
+os-release or `--os-name`) instead of `linux` and `linux-VERSION`; `plain` stays the
+default, so existing callers see no change.
+
 ## Release
 
 Update the README and the compatibility section of `dklilo.conf.5.md` to
