@@ -39,6 +39,8 @@ pub const Input = struct {
     /// Directory prefix of the paths written, as `dklilo config` writes them.
     prefix: []const u8,
     fallback: ?Fallback = null,
+    label_style: genconfig.LabelStyle = .plain,
+    os_name: []const u8 = genconfig.default_os_name,
 };
 
 pub const Result = struct {
@@ -137,8 +139,9 @@ fn templateLines(arena: std.mem.Allocator, text: []const u8, first: usize, stop:
 }
 
 fn writeLabel(w: *std.Io.Writer, label: []const u8) !void {
-    const q: []const u8 = if (std.mem.indexOfScalar(u8, label, '#') != null) "\"" else "";
-    try w.print("    label = {s}{s}{s}\n", .{ q, label, q });
+    try w.writeAll("    label = ");
+    try genconfig.writeLabelValue(w, label);
+    try w.writeAll("\n");
 }
 
 /// The label made unique among those in use.
@@ -262,7 +265,18 @@ pub fn merge(arena: std.mem.Allocator, in: Input) Error!?Result {
     for (missing.items) |g| {
         const old = std.mem.endsWith(u8, g.name, ".old");
         const release = genconfig.versionOf(g.name);
-        const wanted = if (old)
+        const wanted = if (in.label_style == .versioned) blk: {
+            // Existing entries are never renamed, so a new one always has
+            // company unless it is the only Linux entry there will be.
+            var linux_entries: usize = missing.items.len;
+            for (in.cfg.entries) |e| if (e.kind == .linux and e.iso == null) {
+                linux_entries += 1;
+            };
+            const stripped = if (old and std.mem.endsWith(u8, release, ".old")) release[0 .. release.len - 4] else release;
+            if (old and stripped.len == 0)
+                break :blk try std.fmt.allocPrint(arena, "{s} (previous kernel)", .{try genconfig.labelSafe(arena, in.os_name)});
+            break :blk try genconfig.versionedLabel(arena, in.os_name, stripped, linux_entries == 1);
+        } else if (old)
             try std.fmt.allocPrint(arena, "{s} (previous kernel)", .{base_label})
         else
             try std.fmt.allocPrint(arena, "{s} {s}", .{ base_label, if (release.len > 0) release else g.name });
@@ -387,4 +401,51 @@ test "no Linux entry needs --root and --append" {
     try testing.expectError(error.NoTemplate, run(a, conf, &.{"vmlinuz-A"}, &.{1}, null));
     const r = (try run(a, conf, &.{ "vmlinuz-A", "intel-ucode.img" }, &.{ 1, 2 }, .{ .root = "PARTUUID=9", .append = "ro" })).?;
     try testing.expect(std.mem.indexOf(u8, r.block, "root = PARTUUID=9\n    append = \"ro\"\n    initrd = /boot/intel-ucode.img\n") != null);
+}
+
+test "versioned style: new entries are named NAME VERSION, old ones untouched" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const names: []const []const u8 = &.{ "vmlinuz-7.0.1", "vmlinuz-7.1.0", "vmlinuz-7.0.1.old" };
+    var diag = config.Diagnostic{};
+    const cfg = try a.create(config.Config);
+    cfg.* = try config.parse(a, base_conf, &diag);
+    var files: std.ArrayList(File) = .empty;
+    for (names, 0..) |n, i| try files.append(a, .{ .name = n, .id = i + 10 });
+    const listed = [_]ListedId{ null, null };
+    const r = (try merge(a, .{ .text = base_conf, .cfg = cfg, .listed_ids = &listed, .names = names, .files = files.items, .prefix = "/boot", .label_style = .versioned, .os_name = "FenrirOS" })).?;
+    try testing.expect(std.mem.startsWith(u8, r.text, base_conf));
+    try testing.expectEqual(@as(usize, 3), r.labels.len);
+    try testing.expectEqualStrings("FenrirOS 7.1.0", r.labels[0]);
+    try testing.expectEqualStrings("FenrirOS 7.0.1", r.labels[1]);
+    try testing.expectEqualStrings("FenrirOS 7.0.1 2", r.labels[2]);
+    var again = try config.parse(a, r.text, null);
+    again.deinit();
+}
+
+test "versioned style: the only kernel is just the name" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const r = (try run2(a, "timeout = 5\n", &.{"vmlinuz-7.0.1"}, .{ .root = "/dev/sda1", .append = "ro" })).?;
+    try testing.expectEqualStrings("FenrirOS", r.labels[0]);
+    // Not duplicated on a second run, whatever the label is called.
+    try testing.expect((try run2(a, r.text, &.{"vmlinuz-7.0.1"}, .{ .root = "/dev/sda1", .append = "ro" })) == null);
+}
+
+fn run2(arena: std.mem.Allocator, text: []const u8, names: []const []const u8, fb: Fallback) !?Result {
+    var diag = config.Diagnostic{};
+    const cfg = try arena.create(config.Config);
+    cfg.* = try config.parse(arena, text, &diag);
+    var files: std.ArrayList(File) = .empty;
+    for (names, 0..) |n, i| try files.append(arena, .{ .name = n, .id = i + 1 });
+    var listed = try arena.alloc(ListedId, cfg.entries.len);
+    for (cfg.entries, 0..) |e, i| {
+        listed[i] = null;
+        for (names, 0..) |n, j| if (listedPath("/boot", e.target, n)) {
+            listed[i] = j + 1;
+        };
+    }
+    return merge(arena, .{ .text = text, .cfg = cfg, .listed_ids = listed, .names = names, .files = files.items, .prefix = "/boot", .fallback = fb, .label_style = .versioned, .os_name = "FenrirOS" });
 }

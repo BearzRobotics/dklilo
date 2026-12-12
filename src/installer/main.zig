@@ -94,6 +94,8 @@ const help_text =
     \\      --root DEV                Root device to put in the entries
     \\      --append STR              Kernel options (default "ro quiet")
     \\      --no-windows              Add no Windows entry
+    \\      --label-style plain|versioned  Entry names: linux, linux-VER (default) or NAME VER
+    \\      --os-name NAME            Product name for versioned labels (default: os-release NAME)
     \\
     \\  config --add-missing         Add entries for kernels the configuration lacks
     \\      --config FILE             The configuration (default /boot/dklilo.conf)
@@ -1683,7 +1685,36 @@ const AddOptions = struct {
     yes: bool = false,
     root: ?[]const u8 = null,
     append: ?[]const u8 = null,
+    label_style: genconfig.LabelStyle = .plain,
+    os_name: ?[]const u8 = null,
 };
+
+/// The product name for labels: `--os-name`, else NAME in the os-release of
+/// the system whose /boot `boot` is (when it ends in /boot), else of the
+/// running one, else "Linux".
+fn osNameFor(given: ?[]const u8, boot: []const u8) []const u8 {
+    if (given) |g| return g;
+    var cand: [3][]const u8 = undefined;
+    var n: usize = 0;
+    const abs = canonical(boot);
+    if (std.mem.eql(u8, std.fs.path.basename(abs), "boot")) {
+        if (std.fs.path.dirname(abs)) |parent| {
+            if (!std.mem.eql(u8, parent, "/")) {
+                for ([_][]const u8{ "/etc/os-release", "/usr/lib/os-release" }) |rel| {
+                    cand[n] = std.fmt.allocPrint(arena_global, "{s}{s}", .{ parent, rel }) catch continue;
+                    n += 1;
+                }
+            }
+        }
+    }
+    cand[n] = "/etc/os-release";
+    n += 1;
+    for (cand[0..n]) |path| {
+        const text = Io.Dir.cwd().readFileAlloc(io_global, path, arena_global, .limited(1 << 16)) catch continue;
+        if (genconfig.osNameOf(text)) |nm| return nm;
+    }
+    return genconfig.default_os_name;
+}
 
 /// `dklilo config --add-missing`: see addmissing.zig for what it does.
 fn addMissing(o: AddOptions) !u8 {
@@ -1737,6 +1768,8 @@ fn addMissing(o: AddOptions) !u8 {
         .files = files.items,
         .prefix = prefix,
         .fallback = fallback,
+        .label_style = o.label_style,
+        .os_name = osNameFor(o.os_name, o.boot),
     }) catch |e| switch (e) {
         error.NoTemplate => {
             err("dklilo: {s} has no Linux entry to copy from; give --root DEV and --append STR\n", .{conf_arg});
@@ -1807,12 +1840,22 @@ fn configCmd(args: []const [:0]const u8) !u8 {
     var append_given = false;
     var want_windows = true;
     var add: AddOptions = .{};
+    var style: genconfig.LabelStyle = .plain;
+    var os_name: ?[]const u8 = null;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a: []const u8 = args[i];
         const has_next = i + 1 < args.len;
         if (std.mem.eql(u8, a, "--add-missing")) {
             add.on = true;
+        } else if (std.mem.eql(u8, a, "--label-style") and has_next) {
+            i += 1;
+            style = std.meta.stringToEnum(genconfig.LabelStyle, args[i]) orelse return usage();
+        } else if (std.mem.startsWith(u8, a, "--label-style=")) {
+            style = std.meta.stringToEnum(genconfig.LabelStyle, a["--label-style=".len..]) orelse return usage();
+        } else if (std.mem.eql(u8, a, "--os-name") and has_next) {
+            i += 1;
+            os_name = args[i];
         } else if (std.mem.eql(u8, a, "--config") and has_next) {
             i += 1;
             add.conf = args[i];
@@ -1849,6 +1892,8 @@ fn configCmd(args: []const [:0]const u8) !u8 {
         add.boot = boot;
         add.root = if (root_dev) |r| rootSpec(r) else null;
         add.append = if (append_given) append else null;
+        add.label_style = style;
+        add.os_name = os_name;
         return addMissing(add);
     }
     if (add.conf != null or add.dry_run or !add.backup or add.yes) return usage();
@@ -1925,6 +1970,8 @@ fn configCmd(args: []const [:0]const u8) !u8 {
         .subvol = boot_sub,
         .windows = windows,
         .microcode = genconfig.findMicrocode(names.items, &ucode_buf),
+        .label_style = style,
+        .os_name = osNameFor(os_name, boot),
     });
 
     // The loader must be able to parse what we wrote.

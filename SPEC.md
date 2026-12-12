@@ -301,11 +301,27 @@ All readers are read-only and never write to the disk.
 | `dklilo password` | Prints a `password =` line holding a salted PBKDF2 hash of a password read from the terminal or standard input. |
 | `dklilo install-bios <disk>` | Writes stage 1 to the MBR (keeping the partition table and disk signature) and stage 2 to the post-MBR gap or the GPT BIOS boot partition, and records the configuration's partition (5.3; `--config-partition`). |
 | `dklilo install-uefi <esp>` | Copies `dkliloX64.efi` to `\EFI\dklilo\` and creates a boot entry by writing the `Boot####` and `BootOrder` variables through `/sys/firmware/efi/efivars`. `--removable` installs to `\EFI\BOOT\BOOTX64.EFI` instead, for USB sticks. |
-| `dklilo config [-o FILE]` | Writes a first `dklilo.conf` from `/boot` (kernels paired with initramfs files), the root `PARTUUID`, btrfs subvolume (`subvol=`, `rootflags=`) and Windows detection. Refuses to overwrite without `--force`. |
-| `dklilo config --add-missing [--config FILE] [--boot DIR] [--dry-run] [--no-backup] [--yes]` | Appends an entry for each kernel in `DIR` that `FILE` does not list (by path or as a hard link of the same inode), copied from the first non-`optional` Linux entry; a name ending in `.old` becomes `LABEL (previous kernel)` with `optional`. Existing lines stay byte for byte; the result is parsed before an atomic write, the old file kept as `FILE.old`. Nothing to add: writes nothing, exit 0; `--dry-run` exits 3 when something would be added. With no Linux entry it needs `--root` and `--append`. Test: `tests/qemu/l18-add-missing.sh`. |
+| `dklilo config [-o FILE] [--label-style plain\|versioned] [--os-name NAME]` | Writes a first `dklilo.conf` from `/boot` (kernels paired with initramfs files), the root `PARTUUID`, btrfs subvolume (`subvol=`, `rootflags=`) and Windows detection. Refuses to overwrite without `--force`. Entry names: see 5.7.1. |
+| `dklilo config --add-missing [--config FILE] [--boot DIR] [--dry-run] [--no-backup] [--yes] [--label-style S] [--os-name NAME]` | Appends an entry for each kernel in `DIR` that `FILE` does not list (by path or as a hard link of the same inode), copied from the first non-`optional` Linux entry; a name ending in `.old` becomes `LABEL (previous kernel)` with `optional`. Existing lines stay byte for byte; the result is parsed before an atomic write, the old file kept as `FILE.old`. Nothing to add: writes nothing, exit 0; `--dry-run` exits 3 when something would be added. With no Linux entry it needs `--root` and `--append`. Test: `tests/qemu/l18-add-missing.sh`; label styles: `l19-label-style.sh`. |
 | `dklilo efi-loader <file>` | Writes the built-in UEFI loader to a file, to be signed (5.8). |
 | `dklilo mkiso-images <dir>` | Writes `eltorito.bin` and a FAT EFI image into a directory, ready for `xorriso` to build a hybrid ISO. |
 | `dklilo isohybrid <iso>` | Points stage 1 of a hybrid ISO at the stage 2 inside it. Asks first when given a disk. |
+
+#### 5.7.1 Entry names (`--label-style`)
+
+`plain` (the default) names the newest kernel `linux` and the others
+`linux-VERSION`. `versioned` names each kernel `NAME VERSION`, for example
+`FenrirOS 7.0.1`; with a single kernel the label is just `NAME`. `NAME` is
+`--os-name`, else `NAME=` of the os-release of the system whose `/boot` is
+being read (the parent of a `--boot` directory called `boot`, else
+`/etc/os-release`), else `Linux`. `default =` names the newest kernel's label
+in either style. Labels may contain spaces: a value runs to the end of the
+line, so only a `#` makes quoting necessary, and the installer quotes then.
+Quotes and control characters in a name become `_`; a repeated label gets
+` 2`, ` 3` (versioned) or `-2` (plain). With `--add-missing` existing entries
+and `default` are never renamed or rewritten; new entries are named in the
+style asked for (`NAME VERSION`, or `NAME (previous kernel)` for an unversioned
+`.old` file) and a kernel already listed is not added again.
 
 - Disks can be named as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX`, or any
   `/dev/disk/by-id/…`, `by-uuid`, `by-label` or `by-partuuid` path,

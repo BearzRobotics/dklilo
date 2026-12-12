@@ -136,20 +136,23 @@ System Partition, list the writes first and ask for confirmation (see
     updated; otherwise the lowest unused number is taken. If an existing boot
     variable or BootOrder cannot be read, no boot variable is written.
 
-**config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**]
+**config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**] [**--label-style** *STYLE*] [**--os-name** *NAME*]
 :   Generates a first `dklilo.conf`. It lists the kernels (`vmlinuz*`) in
     *DIR*, newest first, each with its initramfs, preceded by `amd-ucode.img`
     and `intel-ucode.img` where present. Paths are written relative to the
     filesystem (or btrfs subvolume) that holds *DIR*, where the configuration
     belongs. It names the root by PARTUUID when it can: the filesystem
     mounted at `/`, or, if *DIR* is the `boot` directory of a system mounted
-    elsewhere, that system's. It adds a Windows entry when it finds Windows:
+    elsewhere, that system's. **--label-style** is `plain` (default: `linux`,
+    `linux-VERSION`) or `versioned` (`NAME VERSION`, just `NAME` for a single
+    kernel; `default` follows the newest); *NAME* is **--os-name**, else NAME
+    in that system's os-release, else `Linux`. It adds a Windows entry when it finds Windows:
     Windows Boot Manager, or on a machine started by BIOS an NTFS boot sector.
     For btrfs it adds `subvol=` and `rootflags=subvol=` as needed. The result
     is parsed with the loader's own parser before it is written. **-o** never
     leaves a partly written file.
 
-**config --add-missing** [**--config** *FILE*] [**--boot** *DIR*] [**--dry-run**] [**--no-backup**] [**--yes**]
+**config --add-missing** [**--config** *FILE*] [**--boot** *DIR*] [**--dry-run**] [**--no-backup**] [**--yes**] [**--label-style** *STYLE*] [**--os-name** *NAME*]
 :   Adds an entry for every kernel in *DIR* that *FILE* (default
     `/boot/dklilo.conf`) does not list, and changes nothing else in it:
     comments, order, `default`, passwords and hand edits stay byte for byte.
@@ -168,7 +171,10 @@ System Partition, list the writes first and ask for confirmation (see
     temporary file that is renamed, and the old file is kept as `FILE.old`.
     With nothing to add it prints `nothing to add` and writes nothing. On a
     terminal it shows the added lines and asks, unless **--yes**. With no
-    Linux entry to copy from it needs **--root** and **--append**. Entries of
+    Linux entry to copy from it needs **--root** and **--append**.
+    **--label-style versioned** names new entries `NAME RELEASE` (a lone
+    kernel just `NAME`; an unversioned `.old` file `NAME (previous kernel)`);
+    existing entries are never renamed. Entries of
     kernels whose files are gone are not removed. Not run by any package: the
     configuration changes when you decide.
 
