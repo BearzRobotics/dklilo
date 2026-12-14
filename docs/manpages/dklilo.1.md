@@ -4,7 +4,11 @@ dklilo - install and check the dklilo boot loader
 
 # SYNOPSIS
 
-**dklilo help** | **--help** | **-h**
+**dklilo help** [*command*] | **--help** | **-h**
+
+**dklilo --version** | **-V**
+
+**dklilo** *command* **--help** | **-h**
 
 **dklilo check** [*conf*] [**--device** *DEV*]
 
@@ -347,13 +351,26 @@ System Partition, list the writes first and ask for confirmation (see
     Default: 300000. Anything else is refused with status 2.
 
 Options are matched by exact spelling (no abbreviations); the
-`--option=value` form is accepted only for **--label-style**, and an option
-missing its value is a usage error (status 2). There is no `--` terminator, so
-a path that starts with `-` cannot be given. There is no **--version**: the
-version is in the VERSION section of this manual. Help is printed for
-**help**, **--help** and **-h** only, and only as the single summary of all
-commands (standard output, status 0); **dklilo COMMAND --help** is a usage
-error: the same summary on standard error, status 2. Disks may be given as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX` or any
+`--option=value` form is accepted only for **--label-style**. An option
+missing its value is reported as `dklilo: option --config requires an
+argument` (status 2). A **--** ends the options: every argument after it is
+a path, so a path that starts with `-` can be given (it is used as
+`./-name`).
+
+**--help**, **-h**
+:   Print the usage of the command to standard output and exit with status 0,
+    changing nothing. Without a command, print the summary of all commands.
+    **dklilo help** *command* does the same as **dklilo** *command* **--help**.
+
+**--version**, **-V**
+:   Print `dklilo VERSION` to standard output and exit with status 0.
+
+Options that only apply to **config --add-missing** (**--config**,
+**--dry-run**, **--no-backup**, **--yes**) are refused with status 2 and a
+message naming the option when **--add-missing** is not given; **-o** and
+**--force** are refused with it.
+
+Disks may be given as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX` or any
 
 `/dev/disk/by-*` path.
 
@@ -361,9 +378,9 @@ error: the same summary on standard error, status 2. Disks may be given as `/dev
 
 | Status | Meaning |
 |---|---|
-| 0 | Success, or help was asked for. A **check** that finds only warnings succeeds. |
+| 0 | Success, or help or the version was asked for. A **check** that finds only warnings succeeds. |
 | 1 | The command failed, the user declined the confirmation, or **check** found a problem. A message is written to standard error. |
-| 2 | Invalid command-line usage (unknown command or option, missing operand, bad **--arch**, **--iterations** out of range); the usage summary is written to standard error. |
+| 2 | Invalid command-line usage (unknown command or option, option without its value, missing operand, bad **--arch**, **--iterations** out of range, an option that does not go with the others given); a one-line diagnostic or the usage summary is written to standard error. |
 | 3 | **config --add-missing --dry-run**: something would be added. |
 
 # TEST OPTIONS

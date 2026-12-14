@@ -126,7 +126,7 @@ command again. New in 0.0.6:
   your own configuration and writes it where the loader looks. A different
   one already there is replaced only with `--replace-config`, and kept as
   `dklilo.conf.old`.
-- `dklilo help` (or `--help`) describes every command and option.
+- `dklilo help` (or `--help`) describes every command and option; `dklilo COMMAND --help` describes one, and `dklilo --version` shows the version.
 - New `resolution = WIDTHxHEIGHT` in `dklilo.conf` (UEFI): picks the graphics
   mode, for a display where the firmware's choice makes the text tiny. Without
   it, the firmware's mode is left alone.
