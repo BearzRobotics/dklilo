@@ -10,13 +10,13 @@ dklilo - install and check the dklilo boot loader
 
 **dklilo password** [**--iterations** *N*]
 
-**dklilo install-bios** *disk* [**--config** *FILE* [**--replace-config**] | **--config-partition** *N*|**none**] [**--force**] [**--yes**]
+**dklilo install-bios** [*disk*] [**--config** *FILE* [**--replace-config**] | **--config-partition** *N*|**none**] [**--force**] [**--yes**]
 
 **dklilo install-uefi** *esp-dir* [**--arch** *ARCH*] [**--removable** [**--force**]] [**--config** *FILE* [**--replace-config**]] [**--loader** *FILE*] [**--replace-signed**] [**--entry-file** *FILE*] [**--device** *DEV*] [**--yes**]
 
-**dklilo config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**]
+**dklilo config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**] [**--label-style** *STYLE*] [**--os-name** *NAME*]
 
-**dklilo config --add-missing** [**--config** *FILE*] [**--boot** *DIR*] [**--dry-run**] [**--no-backup**] [**--yes**] [**--root** *DEV*] [**--append** *STR*]
+**dklilo config --add-missing** [**--config** *FILE*] [**--boot** *DIR*] [**--dry-run**] [**--no-backup**] [**--yes**] [**--root** *DEV*] [**--append** *STR*] [**--label-style** *STYLE*] [**--os-name** *NAME*]
 
 **dklilo mkiso-images** *dir* [**--arch** *ARCH*] [**--loader** *FILE*]
 
@@ -62,6 +62,11 @@ System Partition, list the writes first and ask for confirmation (see
     or `root=UUID=` on an entry without `initrd`. A configuration with no
     entries is accepted.
 
+    Output: one `ok:`, `warn:` or `FAIL:` line per finding on standard output
+    (`warn:` lines are dropped when the configuration has `nowarn`), then
+    `all files found` and status 0, or `dklilo: N problem(s) found` on
+    standard error and status 1. Warnings alone never change the status.
+
     Without **--device**, *conf* (default `/boot/dklilo.conf`) is a file on the
     running system, and the device holding it is found from
     `/proc/self/mountinfo`. `LABEL=`, `UUID=` and `PARTUUID=` are looked for on
@@ -84,10 +89,29 @@ System Partition, list the writes first and ask for confirmation (see
     using the line**: loaders older than 0.0.5 treat it as a broken
     configuration, which brings up a prompt without a password.
 
-**install-bios** *disk* [**--config-partition** *N*|**none**] [**--force**] [**--yes**]
+**install-bios** [*disk*] [**--config** *FILE* [**--replace-config**] | **--config-partition** *N*|**none**] [**--force**] [**--yes**]
 :   Installs stage 1 into the MBR boot code of *disk* and stage 2 into the gap
     before the first partition (MBR) or into the BIOS boot partition, type
-    EF02 (GPT), wherever that is. The partition table is preserved. It refuses
+    EF02 (GPT), wherever that is. The partition table is preserved. If *disk*
+    is left out, it is taken from the `boot =` line of the file given with
+    **--config** (an error if there is none); the command says so.
+
+    Where the pieces go (BIOS boot, MBR disk; sector numbers illustrative):
+
+        sector 0     +-------------------------------+
+                     | stage 1 (boot code, <= 440 B) |  <- replaced
+                     | partition table + signature   |  <- preserved
+        sector 1..N  +-------------------------------+
+                     | stage 2 + recorded settings   |  <- must be zeros or an
+                     | (gap before 1st partition;    |     older dklilo; with
+                     |  BIOS boot partition on GPT)  |     GPT: type EF02
+                     +-------------------------------+
+        partitions   | /boot (dklilo.conf, kernels)  |  <- read at boot by
+                     +-------------------------------+     stage 2 itself
+
+    Stage 1 holds a block list pointing at stage 2; stage 2 reads the
+    filesystem and `dklilo.conf` directly, so no reinstall follows a
+    configuration or kernel change. It refuses
     to run if *disk* has sectors other than 512 bytes, is a partition, if its first sector is a FAT, NTFS or exFAT boot sector,
     if there is no partition table, or it is empty or has an invalid status
     byte, if a GPT disk has no BIOS boot partition, if there is not enough
@@ -275,22 +299,33 @@ System Partition, list the writes first and ask for confirmation (see
     configuration; see **check**.
 
 **--boot** *DIR*
-:   (**config**) The directory containing the kernels. Default: `/boot`.
+:   (**config**, **config --add-missing**) The directory containing the kernels. Default: `/boot`.
 
 **-o** *FILE*
 :   (**config**) Write the configuration to *FILE*. Default: standard output.
     An existing *FILE* is not overwritten without **--force**.
 
 **--root** *DEV*
-:   (**config**) The root device or specification (`PARTUUID=`, `UUID=`,
+:   (**config**, **config --add-missing**) The root device or specification (`PARTUUID=`, `UUID=`,
     `LABEL=` or a device name). Default: the device mounted at `/`.
 
 **--append** *STR*
-:   (**config**) Kernel command-line options for every generated Linux entry.
-    Default: `ro quiet`.
+:   (**config**, **config --add-missing**) Kernel command-line options for every
+    generated Linux entry. Default: `ro quiet`. With **--add-missing** it is
+    needed only when there is no Linux entry to copy from; otherwise the
+    template's `append` is used.
 
 **--no-windows**
 :   (**config**) Do not add a Windows entry even if one is detected.
+
+**--label-style** *STYLE*
+:   (**config**, **config --add-missing**) `plain` or `versioned`; see **config**.
+    Default: `plain`. May also be given as **--label-style=**`STYLE`.
+
+**--os-name** *NAME*
+:   (**config**, **config --add-missing**) The product name used by
+    **--label-style versioned**. Default: NAME from the system's os-release,
+    else `Linux`.
 
 **--add-missing**
 :   (**config**) Add the entries that are missing to an existing configuration
@@ -307,15 +342,18 @@ System Partition, list the writes first and ask for confirmation (see
 **--no-backup**
 :   (**config --add-missing**) Do not keep the old file as `FILE.old`.
 
-**--yes**
-:   (**config --add-missing**) Do not ask before writing.
-
 **--iterations** *N*
-:   (**password**) How much work each check of the password takes.
+:   (**password**) PBKDF2 iterations, a whole number from 1 to 5000000.
+    Default: 300000. Anything else is refused with status 2.
 
-Options are matched by exact spelling; the `--option=value` form is not
-
-supported. Disks may be given as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX` or any
+Options are matched by exact spelling (no abbreviations); the
+`--option=value` form is accepted only for **--label-style**, and an option
+missing its value is a usage error (status 2). There is no `--` terminator, so
+a path that starts with `-` cannot be given. There is no **--version**: the
+version is in the VERSION section of this manual. Help is printed for
+**help**, **--help** and **-h** only, and only as the single summary of all
+commands (standard output, status 0); **dklilo COMMAND --help** is a usage
+error: the same summary on standard error, status 2. Disks may be given as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX` or any
 
 `/dev/disk/by-*` path.
 
@@ -323,10 +361,18 @@ supported. Disks may be given as `/dev/sdX`, `/dev/nvmeXnY`, `/dev/vdX` or any
 
 | Status | Meaning |
 |---|---|
-| 0 | Success, or help was asked for. |
+| 0 | Success, or help was asked for. A **check** that finds only warnings succeeds. |
 | 1 | The command failed, the user declined the confirmation, or **check** found a problem. A message is written to standard error. |
-| 2 | Invalid command-line usage; the usage summary is written to standard error. |
+| 2 | Invalid command-line usage (unknown command or option, missing operand, bad **--arch**, **--iterations** out of range); the usage summary is written to standard error. |
 | 3 | **config --add-missing --dry-run**: something would be added. |
+
+# TEST OPTIONS
+
+**--system-root** *DIR* (**install-bios**, **install-uefi**) treats *DIR* as `/`
+of the system being installed, and **--mountinfo** *FILE* (**install-bios**,
+**install-uefi**, **check**, **config**) reads *FILE* in place of
+`/proc/self/mountinfo`. They exist for the test suite, are not listed in the
+help, and are not a stable interface; do not use them on a real system.
 
 # FILES
 
