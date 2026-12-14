@@ -112,7 +112,8 @@ const help_text =
     \\
     \\Install the boot loader:
     \\
-    \\  install-bios DISK           Install on a BIOS disk, such as /dev/sda
+    \\  install-bios [DISK]         Install on a BIOS disk, such as /dev/sda
+    \\                                (DISK may be left out with --config: its "boot =")
     \\      --config-partition N      Record the partition that holds dklilo.conf
     \\                                (or "none")
     \\      --force                   Replace an older dklilo of unknown length
@@ -143,6 +144,10 @@ const help_text =
     \\
     \\  isohybrid ISO               Make a built ISO boot from USB under BIOS
     \\      --yes                     Don't ask before writing
+    \\
+    \\Exit status: 0 success or help, 1 failure or declined, 2 bad usage,
+    \\3 "config --add-missing --dry-run" found something to add.
+    \\There is no per-command help or --version; this text covers every command.
     \\
     \\"dklilo help" shows this. dklilo(1) and dklilo.conf(5) say more.
     \\
