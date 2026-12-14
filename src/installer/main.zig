@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const common = @import("common");
+const build_options = @import("build_options");
 const plan = @import("plan.zig");
 const fat12 = @import("fat12.zig");
 const genconfig = @import("genconfig.zig");
@@ -94,8 +95,11 @@ const help_text =
     \\      --root DEV                Root device to put in the entries
     \\      --append STR              Kernel options (default "ro quiet")
     \\      --no-windows              Add no Windows entry
-    \\      --label-style plain|versioned  Entry names: linux, linux-VER (default) or NAME VER
-    \\      --os-name NAME            Product name for versioned labels (default: os-release NAME)
+    \\      --label-style plain|versioned
+    \\                                Entry names: linux, linux-VER (default) or
+    \\                                NAME VER
+    \\      --os-name NAME            Product name for versioned labels
+    \\                                (default: os-release NAME)
     \\
     \\  config --add-missing         Add entries for kernels the configuration lacks
     \\      --config FILE             The configuration (default /boot/dklilo.conf)
@@ -113,7 +117,8 @@ const help_text =
     \\Install the boot loader:
     \\
     \\  install-bios [DISK]         Install on a BIOS disk, such as /dev/sda
-    \\                                (DISK may be left out with --config: its "boot =")
+    \\                                (DISK may be left out with --config:
+    \\                                its "boot =")
     \\      --config-partition N      Record the partition that holds dklilo.conf
     \\                                (or "none")
     \\      --force                   Replace an older dklilo of unknown length
@@ -147,9 +152,10 @@ const help_text =
     \\
     \\Exit status: 0 success or help, 1 failure or declined, 2 bad usage,
     \\3 "config --add-missing --dry-run" found something to add.
-    \\There is no per-command help or --version; this text covers every command.
     \\
-    \\"dklilo help" shows this. dklilo(1) and dklilo.conf(5) say more.
+    \\"dklilo COMMAND --help" or "dklilo help COMMAND" describes one command.
+    \\"dklilo --version" shows the version. After "--", every argument is a
+    \\path, even one that starts with "-". dklilo(1) and dklilo.conf(5) say more.
     \\
 ;
 
@@ -157,6 +163,174 @@ const help_text =
 fn usage() u8 {
     err(help_text, .{});
     return 2;
+}
+
+/// One command: its help, and which of its options take a value (so that
+/// "-h" given as a value is not taken for a request for help).
+const Command = struct {
+    name: []const u8,
+    values: []const []const u8,
+    help: []const u8,
+};
+
+const commands = [_]Command{
+    .{ .name = "check", .values = &.{ "--device", "--mountinfo" }, .help =
+    \\Usage: dklilo check [CONF] [--device DEV]
+    \\
+    \\Check a configuration (default /boot/dklilo.conf): its syntax, and that
+    \\every kernel, initrd and device it names can be found.
+    \\
+    \\  --device DEV   Check the configuration on DEV, found as the loader would
+    \\
+    \\Exit status: 0 no problem found, 1 a problem found, 2 bad usage.
+    \\
+    },
+    .{ .name = "password", .values = &.{"--iterations"}, .help =
+    \\Usage: dklilo password [--iterations N]
+    \\
+    \\Ask for a password and print a "password =" line for dklilo.conf.
+    \\
+    \\  --iterations N   How much work each guess takes, 1 to 5000000
+    \\                   (default 300000)
+    \\
+    },
+    .{ .name = "install-bios", .values = &.{ "--config", "--system-root", "--config-partition", "--mountinfo" }, .help =
+    \\Usage: dklilo install-bios [DISK] [OPTIONS]
+    \\
+    \\Install the boot loader on a BIOS disk, such as /dev/sda (the whole disk,
+    \\not a partition). DISK may be left out with --config: its "boot =" is used.
+    \\
+    \\  --config FILE            Install FILE as the configuration
+    \\  --replace-config         Replace a different one (kept as .old)
+    \\  --config-partition N     Record the partition that holds dklilo.conf
+    \\                           (or "none"); not with --config
+    \\  --force                  Replace an older dklilo of unknown length
+    \\  --yes                    Don't ask before writing
+    \\
+    \\Every write is listed first and needs --yes or a typed "yes".
+    \\
+    },
+    .{ .name = "install-uefi", .values = &.{ "--arch", "--loader", "--config", "--system-root", "--entry-file", "--device", "--mountinfo" }, .help =
+    \\Usage: dklilo install-uefi ESP-DIR [OPTIONS]
+    \\
+    \\Install on a mounted EFI System Partition.
+    \\
+    \\  --arch ARCH          x64, aa64, arm or riscv64
+    \\  --removable          Install as the fallback loader, no boot entry
+    \\  --force              With --removable, replace another loader
+    \\  --loader FILE        Install FILE, such as a signed loader
+    \\  --replace-signed     Let an unsigned loader replace a signed one
+    \\  --entry-file FILE    Write the boot entry to FILE, not the firmware
+    \\  --device DEV         The partition ESP-DIR is on
+    \\  --config FILE        Install FILE as the configuration
+    \\  --replace-config     Replace a different one (kept as .old)
+    \\  --yes                Don't ask before writing
+    \\
+    },
+    .{ .name = "config", .values = &.{ "--label-style", "--os-name", "--config", "--boot", "-o", "--root", "--append", "--mountinfo" }, .help =
+    \\Usage: dklilo config [OPTIONS]
+    \\       dklilo config --add-missing [OPTIONS]
+    \\
+    \\Write a first dklilo.conf, or add entries for kernels one lacks.
+    \\
+    \\  --boot DIR                Where the kernels are (default /boot)
+    \\  --root DEV                Root device to put in the entries
+    \\  --append STR              Kernel options (default "ro quiet")
+    \\  --label-style plain|versioned
+    \\                            Entry names: linux, linux-VER (default) or
+    \\                            NAME VER
+    \\  --os-name NAME            Product name for versioned labels
+    \\
+    \\Without --add-missing:
+    \\  -o FILE                   Write to FILE, not standard output
+    \\  --force                   Overwrite that FILE
+    \\  --no-windows              Add no Windows entry
+    \\
+    \\Only with --add-missing:
+    \\  --config FILE             The configuration (default /boot/dklilo.conf)
+    \\  --dry-run                 Show what would be added (exit 3 if anything)
+    \\  --no-backup               Do not keep the old file as FILE.old
+    \\  --yes                     Do not ask
+    \\
+    },
+    .{ .name = "mkiso-images", .values = &.{ "--arch", "--loader" }, .help =
+    \\Usage: dklilo mkiso-images DIR [--arch ARCH] [--loader FILE]
+    \\
+    \\Write the boot images for an ISO into DIR.
+    \\
+    \\  --arch ARCH     x64, aa64, arm or riscv64
+    \\  --loader FILE   Use FILE as the UEFI loader
+    \\
+    },
+    .{ .name = "efi-loader", .values = &.{"--arch"}, .help =
+    \\Usage: dklilo efi-loader FILE [--arch ARCH] [--force]
+    \\
+    \\Write the unsigned UEFI loader to FILE, to be signed.
+    \\
+    \\  --arch ARCH   x64, aa64, arm or riscv64
+    \\  --force       Overwrite FILE
+    \\
+    },
+    .{ .name = "isohybrid", .values = &.{}, .help =
+    \\Usage: dklilo isohybrid ISO [--yes]
+    \\
+    \\Make a built ISO boot from USB under BIOS.
+    \\
+    \\  --yes   Don't ask before writing
+    \\
+    },
+};
+
+fn findCommand(name: []const u8) ?*const Command {
+    for (&commands) |*c| if (std.mem.eql(u8, c.name, name)) return c;
+    return null;
+}
+
+fn isHelpFlag(a: []const u8) bool {
+    return std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help");
+}
+
+/// What `main` hands a command: its arguments with the "--" removed, and the
+/// arguments after it made into paths ("-x" becomes "./-x"), so that no
+/// parser takes one for an option.
+const Prepared = union(enum) {
+    args: []const [:0]const u8,
+    /// Help was asked for; it has been printed.
+    help,
+    /// A diagnostic has been printed.
+    bad,
+};
+
+fn prepare(cmd: *const Command, args: []const [:0]const u8) !Prepared {
+    var end = args.len;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--")) {
+            end = i;
+            break;
+        }
+        const takes_value = for (cmd.values) |v| {
+            if (std.mem.eql(u8, a, v)) break true;
+        } else false;
+        if (takes_value) {
+            if (i + 1 >= args.len or std.mem.eql(u8, args[i + 1], "--")) {
+                err("dklilo: option {s} requires an argument\n", .{a});
+                return .bad;
+            }
+            i += 1;
+        } else if (isHelpFlag(a)) {
+            out("{s}", .{cmd.help});
+            return .help;
+        }
+    }
+    if (end == args.len) return .{ .args = args };
+    const list = try arena_global.alloc([:0]const u8, args.len - 1);
+    @memcpy(list[0..end], args[0..end]);
+    for (args[end + 1 ..], end..) |a, k| {
+        list[k] = if (isOption(a)) try std.fmt.allocPrintSentinel(arena_global, "./{s}", .{a}, 0) else a;
+    }
+    return .{ .args = list };
 }
 
 // ---- devices ---------------------------------------------------------------
@@ -1893,7 +2067,10 @@ fn configCmd(args: []const [:0]const u8) !u8 {
         } else return usage();
     }
     if (add.on) {
-        if (out_path != null or force) return usage();
+        if (out_path != null or force) {
+            err("dklilo: config: -o and --force do not apply with --add-missing (it updates --config in place)\n", .{});
+            return 2;
+        }
         add.boot = boot;
         add.root = if (root_dev) |r| rootSpec(r) else null;
         add.append = if (append_given) append else null;
@@ -1901,7 +2078,11 @@ fn configCmd(args: []const [:0]const u8) !u8 {
         add.os_name = os_name;
         return addMissing(add);
     }
-    if (add.conf != null or add.dry_run or !add.backup or add.yes) return usage();
+    const only_add_missing: ?[]const u8 = if (add.conf != null) "--config" else if (add.dry_run) "--dry-run" else if (!add.backup) "--no-backup" else if (add.yes) "--yes" else null;
+    if (only_add_missing) |o| {
+        err("dklilo: config: {s} only applies with --add-missing\n", .{o});
+        return 2;
+    }
 
     // List the boot directory.
     var names: std.ArrayList([]const u8) = .empty;
@@ -2183,10 +2364,27 @@ pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2) return usage();
     const cmd = args[1];
-    const rest = args[2..];
-    for ([_][]const u8{ "help", "--help", "-h" }) |asked| if (std.mem.eql(u8, cmd, asked)) {
-        out(help_text, .{});
+    if (std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-V")) {
+        out("dklilo {s}\n", .{build_options.version});
         return 0;
+    }
+    if (std.mem.eql(u8, cmd, "help") or isHelpFlag(cmd)) {
+        if (args.len == 2 or !std.mem.eql(u8, cmd, "help")) {
+            out(help_text, .{});
+            return 0;
+        }
+        const c = findCommand(args[2]) orelse {
+            err("dklilo: help: unknown command '{s}'\n", .{args[2]});
+            return 2;
+        };
+        out("{s}", .{c.help});
+        return 0;
+    }
+    const known = findCommand(cmd) orelse return usage();
+    const rest = switch (try prepare(known, args[2..])) {
+        .args => |a| a,
+        .help => return 0,
+        .bad => return 2,
     };
     if (std.mem.eql(u8, cmd, "check")) return check(rest);
     if (std.mem.eql(u8, cmd, "password")) return passwordCmd(rest);
@@ -2195,6 +2393,5 @@ pub fn main(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, cmd, "config")) return configCmd(rest);
     if (std.mem.eql(u8, cmd, "mkiso-images")) return mkisoImages(rest);
     if (std.mem.eql(u8, cmd, "isohybrid")) return isohybrid(rest);
-    if (std.mem.eql(u8, cmd, "efi-loader")) return efiLoader(rest);
-    return usage();
+    return efiLoader(rest);
 }

@@ -187,6 +187,10 @@ pub fn build(b: *std.Build) void {
     for (efi_tags, efi_files) |tag, file| {
         installer.root_module.addAnonymousImport(b.fmt("dklilo{s}.efi", .{tag}), .{ .root_source_file = file });
     }
+    // The version comes from build.zig.zon, the one place it is written.
+    const version_options = b.addOptions();
+    version_options.addOption([]const u8, "version", @import("build.zig.zon").version);
+    installer.root_module.addOptions("build_options", version_options);
     b.installArtifact(installer);
 
     // Size limits from SPEC.md 5.1, enforced on every build.
@@ -199,9 +203,8 @@ pub fn build(b: *std.Build) void {
         // stage 2 has 512 KiB to live in; a UEFI loader is allowed 640 KiB.
         const is_stage2 = std.mem.eql(u8, item.name, "stage2.bin");
         const check = b.addSystemCommand(&.{
-            "sh", "-c",
-            "[ \"$(wc -c < \"$1\")\" -le \"$3\" ] || { echo \"$2 exceeds $4\"; exit 1; }",
-            "sh",
+            "sh",                                                                          "-c",
+            "[ \"$(wc -c < \"$1\")\" -le \"$3\" ] || { echo \"$2 exceeds $4\"; exit 1; }", "sh",
         });
         check.addFileArg(item.file);
         check.addArg(item.name);
