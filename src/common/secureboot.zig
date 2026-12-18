@@ -3,14 +3,15 @@
 //! dklilo has to restrict what can be done at its menu, and when a failure to
 //! load an image means that the firmware refused it.
 //!
-//! UEFI Specification 2.10, section 3.3 (`SecureBoot`, a global variable: 1
-//! when the firmware is performing signature verification) and section 7.4
+//! UEFI Specification 2.10, section 3.3 (the global variables `SecureBoot`, 1
+//! when the firmware is performing signature verification, and `SetupMode`, 1
+//! when no platform key is enrolled) and section 7.4
 //! (`LoadImage`: `EFI_ACCESS_DENIED` and `EFI_SECURITY_VIOLATION`).
 
 const std = @import("std");
 const Status = std.os.uefi.Status;
 
-/// What reading the `SecureBoot` variable gave.
+/// What reading the `SecureBoot` or `SetupMode` variable gave.
 pub const Variable = union(enum) {
     value: []const u8,
     /// The firmware has no such variable: it knows no Secure Boot.
@@ -27,6 +28,17 @@ pub fn enforcing(v: Variable) bool {
         .absent => false,
         .unreadable => true,
         .value => |bytes| !(bytes.len == 1 and bytes[0] == 0),
+    };
+}
+
+/// Whether the firmware says it is in Setup Mode, where keys can be enrolled
+/// without being signed. It is only shown to the user: what is restricted
+/// depends on `enforcing` alone, so an answer that can't be understood is not
+/// reported as Setup Mode.
+pub fn inSetupMode(v: Variable) bool {
+    return switch (v) {
+        .absent, .unreadable => false,
+        .value => |bytes| bytes.len == 1 and bytes[0] == 1,
     };
 }
 
@@ -53,6 +65,15 @@ test "only a plain no, or no variable at all, means off" {
     try testing.expect(enforcing(.{ .value = &.{2} }));
     try testing.expect(enforcing(.{ .value = &.{} }));
     try testing.expect(enforcing(.{ .value = &.{ 0, 0 } }));
+}
+
+test "only a plain yes is Setup Mode" {
+    try testing.expect(inSetupMode(.{ .value = &.{1} }));
+    try testing.expect(!inSetupMode(.{ .value = &.{0} }));
+    try testing.expect(!inSetupMode(.{ .value = &.{2} }));
+    try testing.expect(!inSetupMode(.{ .value = &.{} }));
+    try testing.expect(!inSetupMode(.absent));
+    try testing.expect(!inSetupMode(.unreadable));
 }
 
 test "which failures are the firmware refusing an image" {

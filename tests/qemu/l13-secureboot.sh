@@ -148,6 +148,39 @@ boot "the password opens booting by hand" \
     "wait:(Secure Boot)" key:m "wait:Password" key:s key:e key:c key:r key:e key:t key:ret \
     "wait:Kernel path"
 
+# ---- check, and Setup Mode ---------------------------------------------------
+# check takes the Secure Boot state from this machine's firmware; --efivars
+# gives it one to read instead.
+mkdir "$d/on" "$d/off" "$d/none"
+var=SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+printf '\006\000\000\000\001' > "$d/on/$var"
+printf '\006\000\000\000\000' > "$d/off/$var"
+# checked <description> <status> <efivars> <config>
+checked() {
+    disk "$4"
+    got=0; "$dk" check --device "$d/disk.img" --efivars "$d/$3" > "$d/check.txt" 2>&1 || got=$?
+    if [ $got -eq "$2" ]; then echo "ok: $1"; else bad "$1: exit $got, wanted $2"; cat "$d/check.txt"; fi
+}
+printf 'image = /signed.efi\n label = signed\n' > "$d/nopw.conf"
+{ echo "$secret"; cat "$d/nopw.conf"; } > "$d/pw.conf"
+: > "$d/nothing.conf"
+checked "check fails without a password under Secure Boot" 1 on "$d/nopw.conf"
+grep -q "FAIL: password: Secure Boot is on" "$d/check.txt" || bad "check does not say why"
+checked "check fails on an empty configuration too" 1 on "$d/nothing.conf"
+checked "check passes with a password under Secure Boot" 0 on "$d/pw.conf"
+checked "check passes without one with Secure Boot off" 0 off "$d/nopw.conf"
+checked "check passes without one on a machine with no such variable" 0 none "$d/nopw.conf"
+
+# A firmware with no keys enrolled is in Setup Mode.
+if [ -f /usr/share/OVMF/OVMF_VARS_4M.fd ]; then
+    disk "$d/open.conf"
+    mcopy -o -i "$d/disk.img@@1M" "$root/zig-out/bin/dkliloX64.efi" ::/EFI/BOOT/BOOTX64.EFI
+    enrolled=$vars; vars=/usr/share/OVMF/OVMF_VARS_4M.fd
+    boot "the menu says Setup Mode" "wait:(Setup Mode)"
+    never "Secure Boot is not claimed in Setup Mode" "(Secure Boot)"
+    vars=$enrolled
+fi
+
 disk
 boot "with no configuration there is no manual prompt" \
     "wait:booting by hand needs the password" key:ret

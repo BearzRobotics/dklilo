@@ -45,7 +45,9 @@ command proves a configuration with the code that will boot it.
    partitions, or GPT) and probes each partition for ext2/3/4, btrfs, FAT or
    ISO 9660. It looks first on the partition `install-bios` recorded inside
    stage 2. Failing that, it looks for `\EFI\dklilo\dklilo.conf` on FAT
-   volumes, then `/boot/dklilo.conf` and `/dklilo.conf`. No configuration, or a broken one,
+   volumes, then `/boot/dklilo.conf` and `/dklilo.conf`. The other hard drives the BIOS reports
+   are opened too, only so that `LABEL=`, `UUID=` and `PARTUUID=` can name a
+   filesystem on them. No configuration, or a broken one,
    leads to a prompt where a kernel path and command line can be typed.
 6. **The menu** draws on the screen and on COM1 at the same time and reads
    keys from both. `m` asks for a kernel path and command line (after the

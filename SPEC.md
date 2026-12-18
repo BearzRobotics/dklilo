@@ -76,7 +76,8 @@ spec first.
 - **Secure Boot through Microsoft's keys, shim or MOK.** (Secure Boot with the
   user's own keys is supported, see 5.8; verifying the configuration, boot
   options and initramfs is planned, see 5.9.)
-- **Graphical menus, themes, fonts, mouse support.**
+- **Themes, loadable fonts, mouse support, and a graphics menu on BIOS.**
+  (The UEFI BMP menu, milestone L11, is built.)
 - **Encrypted `/boot`** (LUKS) and `/boot` on **LVM or software RAID**. The
   kernel and initramfs must be on a plain partition.
 - **btrfs RAID5/6 and RAID0** for the filesystem holding the kernel. Single,
@@ -188,7 +189,7 @@ Every shipped Zig binary (stage 2, the UEFI loaders and the `dklilo` tool) is
 built `ReleaseSafe`: an index out of bounds or an integer overflow stops with
 a message instead of corrupting memory (the BIOS loader halts; the UEFI
 loader returns to the firmware). At the time of writing the largest loader is
-the RISC-V one, about 475 KiB.
+the RISC-V one, about 530 KiB.
 
 ### 5.2 Configuration file
 
@@ -219,6 +220,13 @@ them belong to it.
 | `other` | chainload | `windows` to find Windows Boot Manager automatically, or a partition (BIOS) / EFI file path (UEFI). |
 | `restricted` | both | Editing this entry's command line needs `password`. |
 
+`bls = PATH` begins a third kind of entry: a directory of Boot Loader
+Specification files, which both loaders and `check` replace, at run time, by
+one Linux entry per file, newest first (docs/decisions/bls.md,
+dklilo.conf(5)). `dklilo config` adds one for each such directory on the
+disks, so that ostree systems such as Bazzite are found and keep booting after
+their updates.
+
 **Paths** are absolute paths on a filesystem. Without a prefix they refer to
 the filesystem `dklilo.conf` was read from. A prefix selects another one:
 `LABEL=boot:/vmlinuz`, `UUID=…:/vmlinuz`, `PARTUUID=…:/vmlinuz`.
@@ -232,7 +240,8 @@ has no `initrd`. `PARTUUID=` works without one.
 - **BIOS:** the installer records the partition holding `dklilo.conf` by
   GPT partition GUID, or MBR disk signature plus partition number. Stage 2
   looks there; if that fails, it searches every partition on the boot disk
-  for `/boot/dklilo.conf` and then `/dklilo.conf`.
+  for `/boot/dklilo.conf` and then `/dklilo.conf`. The other hard drives are
+  opened too, so that a volume prefix can name a filesystem on one (up to 16).
 - With Secure Boot on, the manual prompt is restricted (5.8).
 - **UEFI:** first `\EFI\dklilo\dklilo.conf` on any FAT volume of the boot
   disk, then `/boot/dklilo.conf` and `/dklilo.conf` on every volume of it,
@@ -357,6 +366,9 @@ firmware verifies them in `LoadImage`. User guide and limits:
 1. Every build of the x64, AA64 and RISC-V 64 loaders can be signed by
    `sbsign`. (The 32-bit ARM one can't with `sbsigntool` 0.9.4.)
 2. Secure Boot counts as on unless the `SecureBoot` variable is 0 or absent.
+   The text menu shows that, and `SetupMode` when it is 1. `dklilo check` fails
+   on a configuration without a `password` on a machine with Secure Boot on;
+   `install-uefi --config` warns.
 3. A refused image is reported with the firmware's status and what to do.
    There is no way to start it from dklilo.
 4. While on, editing a command line and booting by hand need the password.
@@ -454,9 +466,11 @@ deps/
   fsread/          filesystem readers, crc, lzo (a reusable package)
 src/
   common/
+    bls.zig
     blockdev.zig  devio.zig  part.zig  volumes.zig  bootrecord.zig
     config.zig  menu.zig  console.zig  linux/
-    firmwareread.zig  secureboot.zig
+    firmwareread.zig  secureboot.zig  password.zig
+    gfx.zig  font8x16.zig  root.zig  tests.zig
   bios/
     stage1.zig        MBR code (.code16 asm)
     cdstub.zig        El Torito boot sector
@@ -468,9 +482,14 @@ src/
   installer/
     main.zig  plan.zig  genconfig.zig  bootvars.zig  blockinfo.zig
     mounts.zig  safefile.zig  arch.zig  fat12.zig  pe.zig
+    addmissing.zig  root.zig
 tests/
   images/           scripts that build test disk images with mkfs tools
   qemu/             boot tests under SeaBIOS and OVMF
+  fake/             stand-in boot manager and key enrolment, for tests
+  initramfs/        PID 1 for the Linux boot tests
+tools/
+  elf2efi.zig       turns the RISC-V ELF into a PE (see docs/zig-uefi-targets.md)
 ```
 
 ## 8. Testing

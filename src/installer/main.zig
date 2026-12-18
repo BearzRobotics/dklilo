@@ -4,7 +4,7 @@
 //!   dklilo password [--iterations N]
 //!   dklilo install-bios <disk> [--config FILE [--replace-config] | --config-partition N|none] [--force] [--yes]
 //!   dklilo install-uefi <esp-dir> [--removable [--force]] [--config FILE [--replace-config]] [--loader FILE] [--replace-signed] [--entry-file F] [--device DEV] [--yes]
-//!   dklilo config [--boot DIR] [-o FILE] [--force] [--root DEV] [--append STR] [--no-windows]
+//!   dklilo config [--boot DIR] [-o FILE] [--force] [--root DEV] [--append STR] [--no-windows] [--no-bls]
 //!   dklilo mkiso-images <dir> [--loader FILE]
 //!   dklilo efi-loader <file> [--arch ARCH] [--force]
 //!   dklilo isohybrid <iso> [--yes]
@@ -95,6 +95,7 @@ const help_text =
     \\      --root DEV                Root device to put in the entries
     \\      --append STR              Kernel options (default "ro quiet")
     \\      --no-windows              Add no Windows entry
+    \\      --no-bls                  Do not look for boot loader entry files
     \\      --label-style plain|versioned
     \\                                Entry names: linux, linux-VER (default) or
     \\                                NAME VER
@@ -174,11 +175,12 @@ const Command = struct {
 };
 
 const commands = [_]Command{
-    .{ .name = "check", .values = &.{ "--device", "--mountinfo" }, .help =
+    .{ .name = "check", .values = &.{ "--device", "--mountinfo", "--efivars" }, .help =
     \\Usage: dklilo check [CONF] [--device DEV]
     \\
     \\Check a configuration (default /boot/dklilo.conf): its syntax, and that
-    \\every kernel, initrd and device it names can be found.
+    \\every kernel, initrd and device it names can be found. With Secure Boot on
+    \\on this machine, a configuration without a password is a problem.
     \\
     \\  --device DEV   Check the configuration on DEV, found as the loader would
     \\
@@ -227,7 +229,7 @@ const commands = [_]Command{
     \\  --yes                Don't ask before writing
     \\
     },
-    .{ .name = "config", .values = &.{ "--label-style", "--os-name", "--config", "--boot", "-o", "--root", "--append", "--mountinfo" }, .help =
+    .{ .name = "config", .values = &.{ "--label-style", "--os-name", "--config", "--boot", "-o", "--root", "--append", "--mountinfo", "--scan" }, .help =
     \\Usage: dklilo config [OPTIONS]
     \\       dklilo config --add-missing [OPTIONS]
     \\
@@ -245,6 +247,8 @@ const commands = [_]Command{
     \\  -o FILE                   Write to FILE, not standard output
     \\  --force                   Overwrite that FILE
     \\  --no-windows              Add no Windows entry
+    \\  --no-bls                  Do not look for other systems' boot loader
+    \\                            entry files (Bazzite, Fedora)
     \\
     \\Only with --add-missing:
     \\  --config FILE             The configuration (default /boot/dklilo.conf)
@@ -949,7 +953,8 @@ fn prepareConfig(request: struct {
 
     // The same checks as `dklilo check`, on the filesystem it will be on.
     out("Checking {s}:\n", .{request.source});
-    if (try checkText(&set, &disks, data, null, number) != 0) {
+    const no_password: NoPassword = if (request.firmware == .uefi and secureBootOn(efivars)) .warn else .ignore;
+    if (try checkText(&set, &disks, data, null, number, no_password) != 0) {
         err("dklilo: {s} is not installed, and neither is the boot loader\n", .{request.source});
         return null;
     }
@@ -1340,12 +1345,16 @@ fn createBootEntry(load_option: []const u8) !void {
 fn check(args: []const [:0]const u8) !u8 {
     var conf_path: ?[]const u8 = null;
     var device: ?[]const u8 = null;
+    var efivars_dir: []const u8 = efivars;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a: []const u8 = args[i];
         if (std.mem.eql(u8, a, "--device") and i + 1 < args.len) {
             i += 1;
             device = args[i];
+        } else if (std.mem.eql(u8, a, "--efivars") and i + 1 < args.len) {
+            i += 1;
+            efivars_dir = args[i];
         } else if (std.mem.eql(u8, a, "--mountinfo") and i + 1 < args.len) {
             i += 1;
             mountinfo_override = args[i];
@@ -1412,7 +1421,8 @@ fn check(args: []const [:0]const u8) !u8 {
         };
     }
     defer gpa_global.free(text);
-    return checkText(&set, &disks, text, if (device != null) default_vol else null, partition_number);
+    const no_password: NoPassword = if (secureBootOn(efivars_dir)) .fail else .ignore;
+    return checkText(&set, &disks, text, if (device != null) default_vol else null, partition_number, no_password);
 }
 
 /// Checks the configuration `text`. `on_device` is the volume it was read from
@@ -1437,12 +1447,30 @@ fn printIgnored(diag: *const common.config.Diagnostic) void {
     }
 }
 
+/// What `checkText` makes of a configuration without a `password` while this
+/// machine has Secure Boot on. `check` fails on it; an install only warns,
+/// because the entries still boot.
+const NoPassword = enum { ignore, warn, fail };
+
+/// Whether this machine's firmware has Secure Boot on, as efivarfs in `dir`
+/// shows it. A BIOS machine has no such file: that is off.
+fn secureBootOn(dir: []const u8) bool {
+    const path = std.fs.path.join(arena_global, &.{ dir, "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c" }) catch
+        return common.secureboot.enforcing(.unreadable);
+    const data = Io.Dir.cwd().readFileAlloc(io_global, path, arena_global, .limited(64)) catch |e|
+        return common.secureboot.enforcing(if (e == error.FileNotFound) .absent else .unreadable);
+    // Four bytes of attributes come before the value.
+    if (data.len < 4) return common.secureboot.enforcing(.unreadable);
+    return common.secureboot.enforcing(.{ .value = data[4..] });
+}
+
 fn checkText(
     set: *common.volumes.Set,
     disks: *Disks,
     text: []const u8,
     on_device: ?*common.volumes.Volume,
     partition_number: ?u32,
+    no_password: NoPassword,
 ) !u8 {
     const live = on_device == null;
     var diag = common.config.Diagnostic{};
@@ -1452,11 +1480,21 @@ fn checkText(
     };
     defer cfg.deinit();
     nowarn = cfg.nowarn;
+    var problems: u32 = 0;
+    if (cfg.password == null) switch (no_password) {
+        .ignore => {},
+        .warn => out("warn: password: Secure Boot is on and there is none: nothing can be edited or booted by hand\n", .{}),
+        .fail => {
+            err("FAIL: password: Secure Boot is on and there is none: nothing can be edited or booted by hand\n", .{});
+            problems += 1;
+        },
+    };
     if (cfg.entries.len == 0) {
         out("no entries: the loader will ask for a kernel and command line\n", .{});
-        return 0;
+        if (problems == 0) return 0;
+        err("dklilo: {d} problem(s) found\n", .{problems});
+        return 1;
     }
-    out("{d} entries, labels unique, default '{s}'\n", .{ cfg.entries.len, cfg.entries[cfg.defaultIndex()].label });
     // A mounted filesystem always looks like this; an unmounted one shouldn't.
     if (on_device) |v| if (v.filesystem(gpa_global)) |fs| {
         if (fs.needsRecovery()) out("warn: the configuration's filesystem was not unmounted cleanly; the loader may see older files\n", .{});
@@ -1483,7 +1521,17 @@ fn checkText(
         .root_current => out("warn: line {d}: root = current means nothing to a boot loader: no root= is passed, so the kernel uses the root it was built with\n", .{w.line}),
     };
     printIgnored(&diag);
-    var problems: u32 = 0;
+    var report = common.bls.Report{};
+    try common.bls.expand(&cfg, set, default_vol, &report);
+    for (report.slice()) |r| {
+        if (r.optional) {
+            out("warn: {s}: bls {s}: {s} (the entry is 'optional')\n", .{ r.label, r.spec, @errorName(r.err) });
+        } else {
+            err("FAIL: {s}: bls {s}: {s}\n", .{ r.label, r.spec, @errorName(r.err) });
+            problems += 1;
+        }
+    }
+    if (cfg.entries.len > 0) out("{d} entries, labels unique, default '{s}'\n", .{ cfg.entries.len, cfg.entries[cfg.defaultIndex()].label });
     if (cfg.message) |m| {
         if (set.openFile(default_vol, m, null)) |o| {
             out("ok:   message {s} ({d} bytes{s})\n", .{ m, o.file.size, if (o.file.size > 65535) ", only the first 65535 are shown" else "" });
@@ -1634,7 +1682,7 @@ fn onSomeFat(set: *common.volumes.Set, path: []const u8) bool {
 
 fn usesVolumePrefix(cfg: common.config.Config) bool {
     for (cfg.entries) |e| {
-        if (e.kind != .linux) continue;
+        if (e.kind == .chain) continue;
         const specs = [_]?[]const u8{ e.target, e.iso };
         for (specs) |maybe| if (maybe) |s| if (common.config.specPath(s).len != s.len) return true;
         for (e.initrds) |s| if (common.config.specPath(s).len != s.len) return true;
@@ -2018,6 +2066,8 @@ fn configCmd(args: []const [:0]const u8) !u8 {
     var append: []const u8 = "ro quiet";
     var append_given = false;
     var want_windows = true;
+    var want_bls = true;
+    var scan: ?[]const u8 = null;
     var add: AddOptions = .{};
     var style: genconfig.LabelStyle = .plain;
     var os_name: ?[]const u8 = null;
@@ -2064,6 +2114,11 @@ fn configCmd(args: []const [:0]const u8) !u8 {
             mountinfo_override = args[i];
         } else if (std.mem.eql(u8, a, "--no-windows")) {
             want_windows = false;
+        } else if (std.mem.eql(u8, a, "--no-bls")) {
+            want_bls = false;
+        } else if (std.mem.eql(u8, a, "--scan") and has_next) {
+            i += 1;
+            scan = args[i];
         } else return usage();
     }
     if (add.on) {
@@ -2101,7 +2156,6 @@ fn configCmd(args: []const [:0]const u8) !u8 {
     }
     const kernels = try genconfig.findKernels(gpa_global, names.items);
     defer gpa_global.free(kernels);
-    if (kernels.len == 0) err("dklilo: warning: no kernels (vmlinuz*) found in {s}\n", .{boot});
 
     // Kernel paths are written as the loader will see them: from the top of
     // the filesystem (or btrfs subvolume) that holds the boot directory,
@@ -2125,7 +2179,8 @@ fn configCmd(args: []const [:0]const u8) !u8 {
 
     const rdev = root_dev orelse root_src;
     const root_val: ?[]const u8 = if (rdev) |rd| rootSpec(rd) else null;
-    if (root_val == null) err("dklilo: warning: could not work out the root device; pass --root\n", .{});
+    // Only kernel entries need it: `bls` entries bring their own.
+    if (root_val == null and kernels.len > 0) err("dklilo: warning: could not work out the root device; pass --root\n", .{});
 
     // btrfs: kernels may live in a subvolume, and the kernel must be told which
     // subvolume is the root.
@@ -2146,8 +2201,30 @@ fn configCmd(args: []const [:0]const u8) !u8 {
     }
 
     const windows = want_windows and detectWindows();
+    var disks: Disks = .{};
+    defer disks.deinit();
+    var set = common.volumes.Set.init(gpa_global);
+    defer set.deinit();
+    var found: std.ArrayList(genconfig.BlsDir) = .empty;
+    defer found.deinit(gpa_global);
+    if (want_bls) {
+        if (scan) |path| {
+            _ = disks.add(&set, path) catch |e| {
+                err("dklilo: cannot open {s}: {s}\n", .{ path, @errorName(e) });
+                return 1;
+            };
+        } else {
+            std.os.linux.sync();
+            disks.addLocal(&set);
+        }
+        // With kernels in the boot directory, its filesystem's entry files
+        // would only list the same kernels again.
+        const own: ?PartitionName = if (kernels.len > 0) if (boot_mount) |m| if (m.device()) |dev| findPartition(dev) catch null else null else null else null;
+        try findBlsDirs(&disks, &set, own, &found);
+    }
     var aw: Io.Writer.Allocating = .init(gpa_global);
     defer aw.deinit();
+    if (kernels.len == 0 and found.items.len == 0) err("dklilo: warning: no kernels (vmlinuz*) found in {s}\n", .{boot});
     var ucode_buf: [2][]const u8 = undefined;
     try genconfig.render(arena_global, &aw.writer, kernels, .{
         .prefix = prefix,
@@ -2155,6 +2232,7 @@ fn configCmd(args: []const [:0]const u8) !u8 {
         .append = append,
         .subvol = boot_sub,
         .windows = windows,
+        .bls = found.items,
         .microcode = genconfig.findMicrocode(names.items, &ucode_buf),
         .label_style = style,
         .os_name = osNameFor(os_name, boot),
@@ -2187,10 +2265,39 @@ fn configCmd(args: []const [:0]const u8) !u8 {
             return 1;
         };
         err("wrote {s}: {d} Linux entr{s}{s}; check it with `dklilo check {s}`\n", .{ op, kernels.len, if (kernels.len == 1) "y" else "ies", if (windows) " + Windows" else "", op });
+        for (found.items) |b| err("  and '{s}', the boot entries in {s}\n", .{ b.label, b.spec });
     } else {
         Io.File.stdout().writeStreamingAll(io_global, aw.written()) catch {};
     }
     return 0;
+}
+
+/// Looks on every volume of `set` for a directory of boot loader entry files
+/// (an installed Bazzite or other ostree or BLS system) and adds one `bls`
+/// entry for each. `own`: a partition to leave out.
+fn findBlsDirs(disks: *const Disks, set: *common.volumes.Set, own: ?PartitionName, list: *std.ArrayList(genconfig.BlsDir)) !void {
+    for (set.vols.items) |*v| {
+        if (own) |p| if (v.number == p.number and std.mem.eql(u8, disks.list.items[v.disk].path, p.disk)) continue;
+        const fs = v.filesystem(gpa_global) orelse continue;
+        for ([_][]const u8{ "/loader/entries", "/boot/loader/entries" }) |path| {
+            const entries = common.bls.read(arena_global, set, v, path, null) catch continue;
+            if (entries.len == 0) continue;
+            // Name the volume as the loader can: FAT has no usable UUID.
+            var id: [36]u8 = undefined;
+            const spec = if (fs.* == .ext4 or fs.* == .btrfs) blk: {
+                common.volumes.formatUuid(fs.uuid(), &id);
+                break :blk try std.fmt.allocPrint(arena_global, "UUID={s}:{s}", .{ &id, path });
+            } else if (v.part_guid) |g| blk: {
+                common.part.formatGuid(g, &id);
+                break :blk try std.fmt.allocPrint(arena_global, "PARTUUID={s}:{s}", .{ &id, path });
+            } else if (v.mbr_signature) |sig|
+                try std.fmt.allocPrint(arena_global, "PARTUUID={x:0>8}-{x:0>2}:{s}", .{ sig, v.number, path })
+            else
+                continue;
+            try list.append(gpa_global, .{ .spec = spec, .label = try genconfig.blsLabel(arena_global, entries[0].entry.title, list.items) });
+            break;
+        }
+    }
 }
 
 // ---- ISO images ------------------------------------------------------------

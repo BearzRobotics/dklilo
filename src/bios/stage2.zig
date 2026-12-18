@@ -420,6 +420,25 @@ fn readMessage(set: *common.volumes.Set, vol: *common.volumes.Volume, cfg: *cons
     return text[0..@min(text.len, 65535)];
 }
 
+/// The hard disks other than the boot drive, so that `LABEL=`, `UUID=` and
+/// `PARTUUID=` can name a filesystem on them, as under UEFI. The configuration
+/// itself is only looked for on the boot drive.
+var other_disks: [15]bdisk.Disk = undefined;
+
+fn addOtherDisks(set: *common.volumes.Set) void {
+    // The BIOS data area's count of hard disks, which are 0x80 upwards.
+    const count = @as(*const volatile u8, @ptrFromInt(0x475)).*;
+    var used: usize = 0;
+    var i: u8 = 0;
+    while (i < count and i < 16 and used < other_disks.len) : (i += 1) {
+        const drive = 0x80 + i;
+        if (drive == rm.driveNumber()) continue;
+        other_disks[used] = bdisk.Disk.open(drive) orelse continue;
+        _ = set.addDisk(other_disks[used].blockDev()) catch return;
+        used += 1;
+    }
+}
+
 export fn stage2_main() callconv(.c) noreturn {
     const c = con.console();
 
@@ -435,6 +454,7 @@ export fn stage2_main() callconv(.c) noreturn {
         halt();
     };
     _ = set.addDisk(disk.blockDev()) catch halt();
+    addOtherDisks(&set);
 
     // The partition recorded at install first, then any on the boot disk.
     const record = common.bootrecord.Record.decode(&config_record);
@@ -444,7 +464,7 @@ export fn stage2_main() callconv(.c) noreturn {
             say("no configuration on the partition recorded at install; searching\r\n", .{});
             _ = c.getKey(3000);
         }
-        found = set.findConfig(null);
+        found = set.findConfig(0);
     }
     if (found == null) reportProbeErrors(&set, c);
     if (found) |f| {
@@ -452,6 +472,10 @@ export fn stage2_main() callconv(.c) noreturn {
             var diag = common.config.Diagnostic{};
             if (common.config.parse(allocator, text, &diag)) |parsed| {
                 var cfg = parsed;
+                var report = common.bls.Report{};
+                common.bls.expand(&cfg, &set, f.vol, &report) catch say("out of memory reading boot entries\r\n", .{});
+                for (report.slice()) |r| say("{s}: {s}: {s}\r\n", .{ r.label, r.spec, @errorName(r.err) });
+                if (report.len > 0) _ = c.getKey(3000);
                 var failed = false; // from then on, only a key starts anything
                 while (true) {
                     var cmd: [common.menu.max_cmdline]u8 = undefined;
@@ -476,6 +500,7 @@ export fn stage2_main() callconv(.c) noreturn {
                             say("\r\nBoot failed. Press a key.", .{});
                             _ = c.getKey(null);
                         },
+                        .bls => unreachable, // replaced by `bls.expand`
                         .chain => {
                             chainload(&set, entry);
                             _ = c.getKey(null);

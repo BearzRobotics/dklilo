@@ -78,7 +78,8 @@ pub const Diagnostic = struct {
 
 pub const max_maps = 4;
 
-pub const EntryKind = enum { linux, chain };
+/// `bls` entries are replaced by `linux` ones (`bls.expand`) before the menu.
+pub const EntryKind = enum { linux, chain, bls };
 
 /// What an entry asks of the password: LILO's `bypass` (and `restricted = no`)
 /// is `open`; `restricted` asks for it only to change the command line;
@@ -567,18 +568,26 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
             seen |= mask;
         }
 
-        if (std.mem.eql(u8, key, "image") or std.mem.eql(u8, key, "other")) {
+        if (std.mem.eql(u8, key, "image") or std.mem.eql(u8, key, "other") or std.mem.eql(u8, key, "bls")) {
             if (value.len == 0) return error.MissingValue;
             if (pending_map != null) {
                 if (diag) |d| d.line = pending_line;
                 return error.MissingValue;
             }
             try finishEntry(allocator, &entries, &initrds);
-            const kind: EntryKind = if (key[0] == 'i') .linux else .chain;
+            const kind: EntryKind = switch (key[0]) {
+                'i' => .linux,
+                'o' => .chain,
+                else => .bls,
+            };
             try entries.append(allocator, .{
                 .kind = kind,
                 .target = value,
-                .label = if (kind == .linux) std.fs.path.basename(value) else value,
+                .label = switch (kind) {
+                    .linux => std.fs.path.basename(value),
+                    .chain => value,
+                    .bls => "linux",
+                },
                 .line = line_no,
             });
             seen = 0;
@@ -660,10 +669,10 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
             if (e.kind != .linux) return error.MisplacedKey;
             e.root = rootValue(diag, line_no, key, value);
         } else if (std.mem.eql(u8, key, "append")) {
-            if (e.kind != .linux) return error.MisplacedKey;
+            if (e.kind == .chain) return error.MisplacedKey;
             e.append = value;
         } else if (std.mem.eql(u8, key, "addappend")) {
-            if (e.kind != .linux) return error.MisplacedKey;
+            if (e.kind == .chain) return error.MisplacedKey;
             e.addappend = value;
         } else if (std.mem.eql(u8, key, "boot-as")) {
             if (e.kind != .chain) return error.MisplacedKey;
@@ -698,7 +707,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
             if (e.kind != .linux) return error.MisplacedKey;
             try initrds.append(allocator, value);
         } else if (std.mem.eql(u8, key, "subvol")) {
-            if (e.kind != .linux) return error.MisplacedKey;
+            if (e.kind == .chain) return error.MisplacedKey;
             e.subvol = value;
         } else if (std.mem.eql(u8, key, "iso")) {
             if (e.kind != .linux) return error.MisplacedKey;
@@ -724,10 +733,12 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, diag: ?*Diagnostic)
         e.mandatory = e.access == .mandatory;
         if (df.optional) e.optional = true;
         if (e.kind == .chain and e.drive == .none) e.drive = df.drive;
-        if (e.kind != .linux) continue;
-        if (e.root == null) e.root = df.root;
+        if (e.kind == .chain) continue;
         if (e.append == null) e.append = df.append;
         if (e.addappend == null) e.addappend = df.addappend;
+        // A `bls` entry gets `root=` and the rest from its files.
+        if (e.kind == .bls) continue;
+        if (e.root == null) e.root = df.root;
         if (e.read_only == null) e.read_only = df.read_only;
         if (e.vga == null) e.vga = df.vga;
         if (e.ramdisk_kib == null) e.ramdisk_kib = df.ramdisk_kib;

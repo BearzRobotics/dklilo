@@ -1,6 +1,7 @@
 //! Shared modules used by the BIOS loader, the UEFI loader and the Linux tool.
 
 pub const blockdev = @import("blockdev.zig");
+pub const bls = @import("bls.zig");
 const fsread = @import("fsread");
 
 pub const devio = @import("devio.zig");
@@ -25,6 +26,7 @@ pub const ext4 = fsread.ext4;
 
 test {
     _ = blockdev;
+    _ = bls;
     _ = devio;
     _ = firmwareread;
     _ = secureboot;

@@ -37,6 +37,8 @@ other   = windows                # finds Windows automatically
 - **Reads filesystems at boot:** ext2/3/4, btrfs (single, DUP and RAID1;
   zlib, LZO and zstd compression; subvolumes), FAT12/16/32 with long names,
   and ISO 9660 with Rock Ridge.
+- **Boots Bazzite and other ostree or Fedora systems** by reading their boot
+  entry files at boot (`bls =`), so their updates need nothing redone.
 - **Boots Windows** by chainloading Windows Boot Manager (UEFI) or the Windows
   partition's boot sector (BIOS).
 - **Text menu** with a timeout, a default entry, a command-line editor, a way
@@ -59,7 +61,7 @@ other   = windows                # finds Windows automatically
 
 ### Non-goals (v1)
 
-Secure Boot through Microsoft's keys or shim, graphical menus, encrypted `/boot` (LUKS), `/boot` on LVM or
+Secure Boot through Microsoft's keys or shim, a graphics menu on BIOS, encrypted `/boot` (LUKS), `/boot` on LVM or
 software RAID, btrfs RAID0/5/6, NTFS/XFS readers, network boot, Multiboot,
 32-bit x86 kernels, and BIOS on anything but x86. See [SPEC.md](SPEC.md) section 2.
 
@@ -237,6 +239,51 @@ A path without a prefix refers to the filesystem the config was read from.
 `LABEL=`, `UUID=` and `PARTUUID=` prefixes select another one, for example
 `LABEL=boot:/vmlinuz`. The full reference is in
 [docs/manpages/dklilo.conf.5.md](docs/manpages/dklilo.conf.5.md); the tool is documented in [docs/manpages/dklilo.1.md](docs/manpages/dklilo.1.md).
+
+## Bazzite and other ostree systems
+
+Bazzite installs every update under a new path, so it is booted with a `bls`
+entry, which reads Bazzite's own boot entry files each time
+([dklilo.conf(5)](docs/manpages/dklilo.conf.5.md)). This is new in
+**0.0.7-rc.7**, a pre-release: build `dklilo` from its source.
+
+From inside Bazzite (UEFI), with the binary in `/usr/local/bin`:
+
+```sh
+sudo dklilo config -o /boot/dklilo.conf   # finds Bazzite, on any drive
+sudo dklilo check                          # both deployments should say "ok:"
+sudo dklilo install-uefi /boot/efi         # asks before writing
+```
+
+Run `config` as root: it reads the disks to find Bazzite. From another Linux
+on the same machine the same command finds a Bazzite install on another drive,
+and writes its entry after your own kernels. It does not overwrite an existing
+configuration without `--force`, and `config --add-missing` does not add `bls`
+entries: to add Bazzite to a configuration you already have, copy the three
+`bls` lines from the output of `dklilo config`:
+
+```conf
+bls    = UUID=<Bazzite's /boot filesystem>:/loader/entries
+    label  = bazzite
+```
+
+The menu then shows `bazzite` (the current deployment) and `bazzite-2` (the
+one to roll back to). GRUB stays installed: to go back, choose it in the
+firmware's boot menu.
+
+**Secure Boot:** turn it off, or follow
+[docs/secure-boot.md](docs/secure-boot.md). Bazzite's kernel is signed with
+Universal Blue's key, which Bazzite enrols through shim (MOK). dklilo does not
+use shim, so add Universal Blue's certificate to the firmware's `db` as well as
+your own
+([how](docs/secure-boot.md#a-distributions-own-certificate-bazzite)).
+
+**Tested** (2026-12-17, Bazzite 45.20261217, default partitioning, QEMU/KVM):
+booted by UEFI from a second drive and from Bazzite's own, the older
+deployment from the menu, after Bazzite rewrote its entries, and by the BIOS
+loader from a second drive. Not tried: real hardware, a whole Bazzite boot with Secure Boot on, an
+encrypted install, a BIOS loader on Bazzite's own drive, a kernel version
+upgrade.
 
 ## Building a hybrid BIOS + UEFI ISO
 

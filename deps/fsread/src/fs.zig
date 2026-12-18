@@ -112,6 +112,25 @@ pub const Fs = union(Kind) {
         }
     }
 
+    /// Calls `cb(ctx, name)` for every entry of the directory `dir`, "." and
+    /// ".." included where the format has them, until it returns true. `name`
+    /// is valid only during the call, and `cb` must not read from this
+    /// filesystem. Not supported on ISO 9660.
+    pub fn list(self: *Fs, dir: *const File, ctx: anytype, comptime cb: fn (@TypeOf(ctx), []const u8) bool) Error!void {
+        const each = struct {
+            fn call(c: @TypeOf(ctx), entry: anytype) bool {
+                return cb(c, entry.name);
+            }
+        }.call;
+        if (!dir.is_dir) return error.NotDirectory;
+        switch (self.*) {
+            .ext4 => |*f| try f.walkDir(&dir.impl.ext4, ctx, each),
+            .btrfs => |*f| try f.walkDir(&dir.impl.btrfs, ctx, each),
+            .fat => |*f| try f.walkDir(&dir.impl.fat, ctx, each),
+            .iso9660 => return error.Unsupported,
+        }
+    }
+
     /// Reads up to `buf.len` bytes at `offset`; returns the count (short only
     /// at end of file).
     pub fn readAt(self: *Fs, file: *const File, offset: u64, buf: []u8) Error!usize {

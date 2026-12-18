@@ -18,7 +18,7 @@ dklilo - install and check the dklilo boot loader
 
 **dklilo install-uefi** *esp-dir* [**--arch** *ARCH*] [**--removable** [**--force**]] [**--config** *FILE* [**--replace-config**]] [**--loader** *FILE*] [**--replace-signed**] [**--entry-file** *FILE*] [**--device** *DEV*] [**--yes**]
 
-**dklilo config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**] [**--label-style** *STYLE*] [**--os-name** *NAME*]
+**dklilo config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**] [**--no-bls**] [**--label-style** *STYLE*] [**--os-name** *NAME*]
 
 **dklilo config --add-missing** [**--config** *FILE*] [**--boot** *DIR*] [**--dry-run**] [**--no-backup**] [**--yes**] [**--root** *DEV*] [**--append** *STR*] [**--label-style** *STYLE*] [**--os-name** *NAME*]
 
@@ -65,6 +65,12 @@ System Partition, list the writes first and ask for confirmation (see
     unsalted password hashes, passwords that protect less than they seem to, repeated keys, and a `root=LABEL=`
     or `root=UUID=` on an entry without `initrd`. A configuration with no
     entries is accepted.
+
+    With UEFI Secure Boot on **on the machine running check** (the
+    `SecureBoot` variable, also with **--device**), a configuration with no
+    global `password` line is a problem (`FAIL: password:`, status 1), because
+    nothing could be edited or booted by hand. **install-uefi --config** only
+    warns about it and installs.
 
     Output: one `ok:`, `warn:` or `FAIL:` line per finding on standard output
     (`warn:` lines are dropped when the configuration has `nowarn`), then
@@ -164,7 +170,7 @@ System Partition, list the writes first and ask for confirmation (see
     updated; otherwise the lowest unused number is taken. If an existing boot
     variable or BootOrder cannot be read, no boot variable is written.
 
-**config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**] [**--label-style** *STYLE*] [**--os-name** *NAME*]
+**config** [**--boot** *DIR*] [**-o** *FILE*] [**--force**] [**--root** *DEV*] [**--append** *STR*] [**--no-windows**] [**--no-bls**] [**--label-style** *STYLE*] [**--os-name** *NAME*]
 :   Generates a first `dklilo.conf`. It lists the kernels (`vmlinuz*`) in
     *DIR*, newest first, each with its initramfs, preceded by `amd-ucode.img`
     and `intel-ucode.img` where present. Paths are written relative to the
@@ -179,6 +185,14 @@ System Partition, list the writes first and ask for confirmation (see
     For btrfs it adds `subvol=` and `rootflags=subvol=` as needed. The result
     is parsed with the loader's own parser before it is written. **-o** never
     leaves a partly written file.
+
+    It also reads every disk it can open (run it as root) for a
+    `loader/entries` or `boot/loader/entries` directory, and adds a `bls` entry
+    for each, labelled by the first word of the newest entry's title (see
+    **dklilo.conf**(5)). This finds Bazzite and other Fedora-based systems on
+    this or another disk. A partition that holds both *DIR*'s kernels and such
+    files is not listed twice. **--no-bls** skips the search. Other systems
+    installed without entry files are not looked for. Disks are only read.
 
 **config --add-missing** [**--config** *FILE*] [**--boot** *DIR*] [**--dry-run**] [**--no-backup**] [**--yes**] [**--label-style** *STYLE*] [**--os-name** *NAME*]
 :   Adds an entry for every kernel in *DIR* that *FILE* (default
@@ -390,6 +404,9 @@ of the system being installed, and **--mountinfo** *FILE* (**install-bios**,
 **install-uefi**, **check**, **config**) reads *FILE* in place of
 `/proc/self/mountinfo`. They exist for the test suite, are not listed in the
 help, and are not a stable interface; do not use them on a real system.
+**--scan** *IMAGE* (**config**) looks for `bls` directories in *IMAGE* only.
+**--efivars** *DIR* (**check**) likewise reads the `SecureBoot` variable from
+*DIR* instead of `/sys/firmware/efi/efivars`.
 
 # FILES
 
@@ -400,7 +417,8 @@ help, and are not a stable interface; do not use them on a real system.
 :   Read to find the device that holds a file or directory.
 
 `/sys/firmware/efi/efivars`
-:   efivarfs, written by **install-uefi** to create the boot entry.
+:   efivarfs, written by **install-uefi** to create the boot entry, and read by
+    **check** and **install-uefi --config** for the `SecureBoot` variable.
 
 # EXAMPLES
 

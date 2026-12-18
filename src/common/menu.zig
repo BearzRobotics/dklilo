@@ -304,7 +304,7 @@ fn highlight(con: Console, cfg: *const config.Config, on: bool) void {
     if (attrOf(cfg, if (on) .highlight else .text)) |a| con.setAttr(a) else con.setHighlight(on);
 }
 
-fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32, secure_boot: bool, v: View) void {
+fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32, state: State, v: View) void {
     if (v.gfx) |g| {
         con.clear();
         g.drawEntries(cfg, sel);
@@ -324,7 +324,8 @@ fn draw(con: Console, cfg: *const config.Config, sel: usize, remaining: ?u32, se
     const width = con.size().cols;
     const heading = cfg.menu_title orelse title;
     con.puts(heading[0..@min(heading.len, width -| 1)]);
-    if (secure_boot) con.puts(" (Secure Boot)");
+    if (state.secure_boot) con.puts(" (Secure Boot)");
+    if (state.setup_mode) con.puts(" (Setup Mode)");
     highlight(con, cfg, false);
     // A long list scrolls just enough to keep the selection on screen.
     const rows = listRows(con, cfg, v);
@@ -367,6 +368,8 @@ pub const State = struct {
     after_failure: bool = false,
     /// UEFI Secure Boot is on: nothing may be typed without the password.
     secure_boot: bool = false,
+    /// The firmware is in UEFI Setup Mode; shown, and changes nothing else.
+    setup_mode: bool = false,
     /// The text of `message`, shown above the menu.
     message: []const u8 = "",
     /// Draw the menu on this picture (`bitmap`) instead of as text; `run`'s
@@ -401,7 +404,7 @@ fn runMenu(con: Console, cfg: *const config.Config, cmd_buf: []u8, state: State)
     var remaining: ?u32 = if (after_failure) null else cfg.timeout; // tenths of a second
     var full = true; // redraw everything, or just the countdown line
     while (true) {
-        if (full) draw(con, cfg, sel, remaining, state.secure_boot, v);
+        if (full) draw(con, cfg, sel, remaining, state, v);
         const key = con.getKey(if (remaining != null) 100 else null);
         switch (key) {
             .timeout => {
@@ -1028,6 +1031,16 @@ test "with Secure Boot and no password, nothing can be typed" {
     try testing.expect(std.mem.indexOf(u8, shown, locked_message) != null);
     try testing.expect(std.mem.indexOf(u8, shown, "Command line") == null);
     try testing.expect(std.mem.indexOf(u8, shown, "(Secure Boot)") != null);
+}
+
+test "Setup Mode is shown and restricts nothing" {
+    var cfg = try config.parse(testing.allocator, "image=/k\n label=a\n append=x\n", null);
+    defer cfg.deinit();
+    var f = FakeConsole{ .keys = &.{ .{ .char = 'e' }, .enter } };
+    var buf: [max_cmdline]u8 = undefined;
+    const c = run(f.con(), &cfg, &buf, .{ .setup_mode = true }).?.boot;
+    try testing.expectEqualStrings("x", c.cmdline);
+    try testing.expect(std.mem.indexOf(u8, f.text[0..f.text_len], "(Setup Mode)") != null);
 }
 
 test "with Secure Boot, the password guards editing even an unrestricted entry" {

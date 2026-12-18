@@ -37,6 +37,10 @@ Both loaders then try, in order:
 2. `/boot/dklilo.conf`, then `/dklilo.conf`, on every volume of the boot disk;
 3. the same on any other disk (UEFI).
 
+Under BIOS the file is looked for on the boot disk only, but a `LABEL=`,
+`UUID=` or `PARTUUID=` prefix in it may name a filesystem on any hard drive the
+BIOS reports (up to 16), as under UEFI.
+
 Volumes are partitions, or a whole disk with no partition table (a DVD, or
 an ISO written to a stick).
 
@@ -264,6 +268,42 @@ The command line is built in this order: `root=`, `ro` or `rw`, `vga=`,
     configuration still passes. LILO leaves such an entry out of its map; the
     loader here shows it and fails when it is chosen. Before the first entry,
     it applies to all.
+
+## BOOT LOADER ENTRY FILES (bls)
+
+`bls = PATH`
+:   Starts an entry that stands for a directory of Boot Loader Specification
+    files, usually `loader/entries`. Some systems (Bazzite, Fedora Atomic and
+    other ostree systems, Fedora) install each kernel under a new name and
+    describe it in such a file. Naming the directory instead of a kernel means
+    nothing has to be rewritten when they update. `PATH` takes a volume prefix
+    (see PATHS), and the paths inside the files are read on that same volume.
+
+    When the loader starts, the entry is replaced by one menu entry for each
+    `*.conf` file, newest `version` first: the newest has the entry's `label`
+    (default `linux`), older ones `label-2`, `label-3`. So `default =` with the
+    label follows the newest. From each file `title`, `version`, `linux`,
+    `initrd` and `options` are used; `devicetree`, `efi` and boot counting are
+    not, and words starting with `$` (GRUB variables) are dropped. At most 32
+    files of up to 16 KiB are read.
+
+    Keys allowed in the entry: `label`, `append` and `addappend` (added after
+    the file's `options`; global ones apply too), `subvol` (the btrfs subvolume
+    holding the directory and the files), `alias` (names the newest),
+    `password`, `restricted`, `mandatory`, `bypass`, `optional`. `root`,
+    `initrd` and the other `image` keys are not: the files say.
+
+    A directory that can't be read, or with no usable file, gives no entry: the
+    loader says why, waits 3 seconds and shows the rest.
+
+    For Bazzite installed with its usual partitions, `/boot` is a separate
+    ext4 filesystem, so:
+
+        bls = UUID=00112233-4455-6677-8899-aabbccddeeff:/loader/entries
+            label = bazzite
+
+    `dklilo config` finds such directories and writes this for you. The entry
+    files are not verified by Secure Boot, like the configuration itself.
 
 ## PATHS
 

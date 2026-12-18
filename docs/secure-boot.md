@@ -36,8 +36,11 @@ runs and only the firmware can say so.
 
 dklilo reads the firmware's `SecureBoot` variable. Only a value of 0, or no
 such variable, counts as off: if the variable can't be read or makes no sense,
-dklilo behaves as with Secure Boot on. With it on, the menu's title ends in
-`(Secure Boot)` and:
+dklilo behaves as with Secure Boot on. It also reads `SetupMode`: the text
+menu's title ends in `(Setup Mode)` while the firmware has no platform key
+enrolled, which changes nothing else (a firmware in Setup Mode reports Secure
+Boot off). The graphics menu (`bitmap`) shows neither. With Secure Boot on,
+the menu's title ends in `(Secure Boot)` and:
 
 | | Without a `password` line | With one |
 |---|---|---|
@@ -50,7 +53,9 @@ dklilo behaves as with Secure Boot on. With it on, the menu's title ends in
 So **a broken `dklilo.conf` leaves no prompt to recover from** with Secure
 Boot on. Keep another way to boot: a rescue stick whose loader and kernel are
 signed with your key, or access to the firmware setup to turn Secure Boot off.
-Run `dklilo check` after every change.
+Run `dklilo check` after every change. On a machine with Secure Boot on, it
+fails (status 1) on a configuration with no global `password` line; installing
+with `--config` only warns.
 
 ## Setting it up
 
@@ -136,6 +141,28 @@ installs a new kernel installs it unsigned, or signed with its own key. A
 kernel your distribution signed boots only if the distribution's certificate
 is in your `db`. `sbverify --cert db.crt FILE` checks a signature of yours.
 `dklilo check` does **not** check signatures.
+
+#### A distribution's own certificate (Bazzite)
+
+A distribution that uses shim may have its certificate enrolled only in MOK,
+shim's key list. The firmware does not read MOK, and dklilo does not use shim,
+so add the certificate to `db`, the same way as your own. Bazzite's kernel is
+signed by Universal Blue, and an installed Bazzite has the certificate in the
+form firmware setups take:
+
+```sh
+sudo cp /etc/pki/akmods/certs/akmods-ublue.der /boot/efi/ublue.der
+```
+
+Then load `ublue.der` into `db` in the firmware's setup program, **adding** to
+`db`, not replacing it. The kernel then needs no signing by you, updates
+included, for as long as Bazzite signs with that key. You still sign the
+dklilo loader (step 3). From then on the firmware also starts anything else
+signed with Universal Blue's key.
+
+Tested under OVMF: Bazzite's kernel 7.3.9-ogc1.1.fc45 was refused, and with
+this certificate added to `db` it started. Not tried: a firmware setup program
+on real hardware, or Bazzite's kernel modules (such as NVIDIA's) afterwards.
 
 ### 5. Turn Secure Boot on
 

@@ -435,15 +435,16 @@ var initrd_path = InitrdPath{};
 
 /// Set once, at the start of `main`.
 var secure_boot = false;
+/// Set with it; only shown in the menu's title.
+var setup_mode = false;
 
-fn readSecureBoot() bool {
-    const name = std.unicode.utf8ToUtf16LeStringLiteral("SecureBoot");
-    // One byte is expected; the room for more shows a value that isn't.
-    var buf: [8]u8 = undefined;
-    const got = uefi.system_table.runtime_services.getVariable(name, &uefi.tables.global_variable, &buf) catch
-        return common.secureboot.enforcing(.unreadable);
-    const value = got orelse return common.secureboot.enforcing(.absent);
-    return common.secureboot.enforcing(.{ .value = value[0] });
+/// Reads a UEFI global variable of one byte. `buf` holds the value, with room
+/// to show one that is longer than it should be.
+fn readGlobal(name: [*:0]const u16, buf: *[8]u8) common.secureboot.Variable {
+    const got = uefi.system_table.runtime_services.getVariable(name, &uefi.tables.global_variable, buf) catch
+        return .unreadable;
+    const value = got orelse return .absent;
+    return .{ .value = value[0] };
 }
 
 // ---- starting images -------------------------------------------------------
@@ -710,7 +711,9 @@ pub fn main() void {
     protectDeviceTree(bs);
     bs.setWatchdogTimer(0, 0, null) catch {};
     const con = UefiConsole.console();
-    secure_boot = readSecureBoot();
+    var variable: [8]u8 = undefined;
+    secure_boot = common.secureboot.enforcing(readGlobal(std.unicode.utf8ToUtf16LeStringLiteral("SecureBoot"), &variable));
+    setup_mode = common.secureboot.inSetupMode(readGlobal(std.unicode.utf8ToUtf16LeStringLiteral("SetupMode"), &variable));
 
     var set = common.volumes.Set.init(allocator);
     var boot_disk: ?usize = null;
@@ -762,6 +765,14 @@ pub fn main() void {
             return manual(&set, con, null);
         };
         if (cfg.resolution) |res| setResolution(res);
+        var report = common.bls.Report{};
+        common.bls.expand(&cfg, &set, f.vol, &report) catch {
+            say("out of memory reading boot entries\r\n", .{});
+            _ = con.getKey(3000);
+            return manual(&set, con, &cfg);
+        };
+        for (report.slice()) |r| say("{s}: {s}: {s}\r\n", .{ r.label, r.spec, @errorName(r.err) });
+        if (report.len > 0) _ = con.getKey(3000);
         const picture = openGfx(&set, f.vol, &cfg);
         var failed = false; // from then on, only a key starts anything
         while (true) {
@@ -770,6 +781,7 @@ pub fn main() void {
             const ran = common.menu.run(menu_con, &cfg, &cmd, .{
                 .after_failure = failed,
                 .secure_boot = secure_boot,
+                .setup_mode = setup_mode,
                 .message = readMessage(&set, f.vol, &cfg),
                 .gfx = if (picture) |g| &g.screen else null,
             });
@@ -796,6 +808,7 @@ pub fn main() void {
                     say("\r\nBoot failed. Press a key.", .{});
                     _ = con.getKey(null);
                 },
+                .bls => unreachable, // replaced by `bls.expand`
                 .chain => {
                     chainEfi(entry.target);
                     say("\r\nReturned to dklilo. Press a key.", .{});

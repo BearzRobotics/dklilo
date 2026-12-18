@@ -34,6 +34,8 @@ cp "$w/initrd2.cpio" "$w/root/boot/initrd2.cpio"
 if [ -n "${EXTRA_FILE:-}" ]; then mkdir -p "$w/root/isos"; cp "$EXTRA_FILE" "$w/root/isos/test.iso"; fi
 # MESSAGE_FILE=path adds that file as /boot/message.txt (the `message` test).
 if [ -n "${MESSAGE_FILE:-}" ]; then cp "$MESSAGE_FILE" "$w/root/boot/message.txt"; fi
+# TREE=dir copies what is under it to the top of the root filesystem.
+if [ -n "${TREE:-}" ]; then cp -R "$TREE/." "$w/root/"; fi
 cp "$conf" "$w/root/boot/dklilo.conf"
 # ROOTFS=btrfs builds a zstd-compressed btrfs root with /boot as a subvolume
 # (needs mkfs.btrfs); the default is ext4.
